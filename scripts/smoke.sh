@@ -18,6 +18,6 @@ node tests/e2e.mjs
 if [[ "${1:-}" == "--audio" ]]; then
   echo "== audio E2E (real Whisper model, Bangla speech) =="
   cargo run -q -p bolun-core --features whisper --example e2e_transcribe -- \
-    e2e/ggml-base-q5_1.bin e2e/bn-clean.wav
+    e2e/ggml-bangla-small-q5_1.bin e2e/bn-clean.wav bn require-bangla
 fi
 echo "SMOKE PASS"

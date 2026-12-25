@@ -33,7 +33,7 @@ const STR = {
     history: "আগের লেখা", clear: "মুছুন", empty: "এখনো কিছু বলা হয়নি।",
     copyBtn: "Copy",
     firstRun: "Bolun কাজ করতে একটা ভয়েস মডেল লাগবে (একবার download, তারপর পুরো offline)।",
-    firstRunBtn: "Base মডেল download করুন (60 MB, দ্রুত)",
+    firstRunBtn: "Bangla মডেল download করুন (190 MB, বাংলা হরফে লেখে)",
     diag: "পরীক্ষা / Diagnostics", test: "🎙 ৩ সেকেন্ডের test", logs: "Log খুলুন",
     shortcutOk: (s: string) => `✅ Shortcut চালু: ${s}`,
     shortcutBad: "❌ Shortcut চালু হয়নি — অন্য app দখল করে আছে। নিচের mic button বা tray থেকে বলুন, অথবা settings-এ shortcut বদলান।",
@@ -46,7 +46,7 @@ const STR = {
     recordBtn: "⌨ চাপুন", recordingKeys: "এখন shortcut-এর key গুলো একসাথে চাপুন…",
     wizTitle: "শুরু করুন — ৩ ধাপে ready",
     wiz1: "১. Microphone test", wiz1Hint: "২ সেকেন্ড বলুন, শব্দ আসছে কিনা যাচাই হবে", wizMic: "Mic test",
-    wiz2: "২. ভয়েস মডেল download", wiz2Hint: "একবার download, তারপর পুরো offline (60 MB)",
+    wiz2: "২. ভয়েস মডেল download", wiz2Hint: "একবার download, তারপর পুরো offline (190 MB, বাংলা হরফ)",
     wiz3: "৩. Test dictation", wiz3Hint: "৩ সেকেন্ড বাংলায় বলুন, লেখা আসে কিনা দেখুন", wizTest: "Test করুন",
     wizDone: "✅ সব ready! এখন যেকোনো app-এ shortcut চেপে ধরে বাংলায় বলুন।",
     micOkMsg: "✅ Microphone ঠিক আছে", keepTalking: "<b>শুনছি…</b> বলতে থাকুন",
@@ -70,7 +70,7 @@ const STR = {
     history: "History", clear: "Clear", empty: "Nothing dictated yet.",
     copyBtn: "Copy",
     firstRun: "Bolun needs a voice model (download once, then fully offline).",
-    firstRunBtn: "Download Base model (60 MB, quick)",
+    firstRunBtn: "Download Bangla model (190 MB, Bangla script)",
     diag: "Test / Diagnostics", test: "🎙 3-second test", logs: "Open logs",
     shortcutOk: (s: string) => `✅ Shortcut active: ${s}`,
     shortcutBad: "❌ Shortcut could not register — another app owns it. Use the mic button/tray, or change it in settings.",
@@ -83,7 +83,7 @@ const STR = {
     recordBtn: "⌨ Record", recordingKeys: "Now press your shortcut keys together…",
     wizTitle: "Get started — 3 steps",
     wiz1: "1. Microphone test", wiz1Hint: "Speak for 2 seconds; we verify sound arrives", wizMic: "Mic test",
-    wiz2: "2. Download voice model", wiz2Hint: "Download once, then fully offline (60 MB)",
+    wiz2: "2. Download voice model", wiz2Hint: "Download once, then fully offline (190 MB, Bangla script)",
     wiz3: "3. Test dictation", wiz3Hint: "Speak Bangla for 3 seconds and see the text", wizTest: "Run test",
     wizDone: "✅ All ready! Hold the shortcut in any app and speak Bangla.",
     micOkMsg: "✅ Microphone works", keepTalking: "<b>Listening…</b> keep talking",
@@ -206,7 +206,7 @@ async function refresh() {
 $("micBtn").addEventListener("click", () => invoke("toggle"));
 $("testBtn").addEventListener("click", () => invoke("test_dictation"));
 $("logsBtn").addEventListener("click", () => invoke("open_logs"));
-$("firstRunBtn").addEventListener("click", () => invoke("download_model", { modelId: "base-q5" }));
+$("firstRunBtn").addEventListener("click", () => invoke("download_model", { modelId: "bangla-small" }));
 $("wizMicBtn").addEventListener("click", () => invoke("mic_test"));
 $("wizTestBtn").addEventListener("click", () => invoke("test_dictation"));
 $("recordShortcutBtn").addEventListener("click", () => {

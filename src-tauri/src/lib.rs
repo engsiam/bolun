@@ -1,7 +1,7 @@
 use bolun_core::{
     apply_voice_commands, clean_transcript, mixdown_mono, model_by_id, model_catalog, peak_level,
-    prepare_audio, push_history, shortcut_action, whisper_transcribe, HistoryEntry, ModelInfo,
-    Settings, ShortcutAction, MIN_RECORDING_MS,
+    prepare_audio, push_history, shortcut_action, HistoryEntry, ModelInfo, Settings,
+    ShortcutAction, WhisperEngine, MIN_RECORDING_MS,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde::Serialize;
@@ -46,6 +46,9 @@ struct AppState {
     mic_test_mode: AtomicBool,
     last_shortcut_press: Mutex<Option<Instant>>,
     data_dir: Mutex<PathBuf>,
+    /// Cached Whisper context — model stays in RAM across dictations
+    /// (v0.1.2 reloaded from disk every time; that was the slowness).
+    engine: Mutex<Option<WhisperEngine>>,
 }
 
 #[derive(Serialize, Clone)]
@@ -114,6 +117,37 @@ fn models_dir(app: &AppHandle) -> PathBuf {
 
 fn model_path(app: &AppHandle, model: &ModelInfo) -> PathBuf {
     models_dir(app).join(&model.file)
+}
+
+/// Load (or reuse) the cached engine for the active model, in background.
+fn preload_engine(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let settings = state.settings.lock().unwrap().clone();
+        let Some(model) = model_by_id(&settings.model_id) else {
+            return;
+        };
+        let path = model_path(&app, &model);
+        if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) != model.size_bytes {
+            return;
+        }
+        let mut guard = state.engine.lock().unwrap();
+        if guard.as_ref().map(|e| &e.model_path) == Some(&path) {
+            return;
+        }
+        let t = Instant::now();
+        match WhisperEngine::load(&path) {
+            Ok(e) => {
+                *guard = Some(e);
+                log_line(
+                    &app,
+                    &format!("model preloaded in {}ms", t.elapsed().as_millis()),
+                );
+            }
+            Err(e) => log_line(&app, &format!("model preload failed: {e}")),
+        }
+    });
 }
 
 fn load_json<T: serde::de::DeserializeOwned + Default>(path: &PathBuf) -> T {
@@ -235,6 +269,7 @@ fn download_model(app: AppHandle, state: State<'_, AppState>, model_id: String) 
                 save_json(&data_dir(&app).join("settings.json"), &settings);
                 *st.settings.lock().unwrap() = settings;
                 log_line(&app, "model download ok, set active");
+                preload_engine(&app);
                 emit_status(&app, "idle", "model-ready", None)
             }
             Err(e) => emit_error(&app, &e),
@@ -538,7 +573,25 @@ fn transcribe(
     if trimmed.len() < 4000 {
         return Ok(String::new());
     }
-    let text = whisper_transcribe(&path, &trimmed, &settings.language)?;
+    let t = Instant::now();
+    let text = {
+        let mut guard = state.engine.lock().unwrap();
+        if guard.as_ref().map(|e| &e.model_path) != Some(&path) {
+            *guard = Some(WhisperEngine::load(&path)?);
+            log_line(
+                app,
+                &format!("model loaded (cold) in {}ms", t.elapsed().as_millis()),
+            );
+        }
+        guard
+            .as_ref()
+            .unwrap()
+            .transcribe(&trimmed, &settings.language, model.bangla_finetune)?
+    };
+    log_line(
+        app,
+        &format!("transcribe total {}ms", t.elapsed().as_millis()),
+    );
     let mut text = clean_transcript(&text);
     if settings.voice_commands {
         text = apply_voice_commands(&text);
@@ -841,6 +894,8 @@ pub fn run() {
             if !have_model {
                 log_line(&handle, "no model downloaded yet - showing download prompt");
                 show_main(&handle);
+            } else {
+                preload_engine(&handle);
             }
             // Tray: dictation must be reachable without the main window.
             let toggle_item =

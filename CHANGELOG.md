@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.3 — 25 Dec 2026
+- **Bangla script at last:** default model is now a Bangla fine-tune of Whisper small (bangla-speech-processing/BanglaASR, MIT; GGML by bhaskaro) that writes বাংলা হরফ instead of romanizing ("Hello, Kota Shunchi" → বাংলা). Existing Bangla installs migrate automatically; wizard downloads it (190 MB, SHA-256 verified).
+- **Much faster:** model context stays loaded in RAM (preloaded at startup/after download) instead of reloading from disk every dictation; greedy temperature-0 decode, no timestamps, single segment, encoder context sized to the audio. Measured on 5.2 s Bangla speech (1.5 vCPU container): stock small 23–33 s garbage vs Bangla model 4.6–7.5 s exact transcript — a normal PC is far faster than this container.
+- Audio E2E gate now asserts Bangla-script output.
+
 ## v0.1.2 — 25 Dec 2026
 
 - Fix recording closing instantly on shortcut press: 600 ms key-repeat debounce, 800 ms minimum recording, stop only on deliberate release/second press.

@@ -70,15 +70,22 @@ clipboard + simulated paste at the cursor.
 
 ## Voice models
 
-Official whisper.cpp ggml models, downloaded from Hugging Face and
-verified against pinned SHA-256 checksums:
+Downloaded from Hugging Face, verified against pinned SHA-256 checksums.
+The recommended model is a Bangla fine-tune of Whisper small
+([bangla-speech-processing/BanglaASR](https://huggingface.co/bangla-speech-processing/BanglaASR),
+MIT; GGML conversion by bhaskaro) — unlike stock Whisper it writes
+**Bangla script**, not romanized Bangla:
 
-| Model | Size | Bangla accuracy | Speed |
+| Model | Size | Bangla script | Speed |
 | --- | --- | --- | --- |
-| Base (quantized) | 60 MB | Medium | Fastest |
-| **Small (quantized)** ⭐ | 190 MB | Good | Balanced |
-| Small (full) | 488 MB | Better | Slower |
-| Medium (quantized) | 539 MB | Best | Slowest |
+| **Bangla Small (fine-tuned)** ⭐ | 190 MB | ✅ বাংলা হরফ | Fast |
+| Base (quantized, stock) | 60 MB | ❌ romanizes | Fastest |
+| Small (quantized, stock) | 190 MB | ❌ romanizes | Balanced |
+| Small (full, stock) | 488 MB | ❌ romanizes | Slower |
+| Medium (quantized, stock) | 539 MB | ⚠️ mostly | Slowest |
+
+The model stays loaded in memory between dictations, so repeat use is
+fast — no reload wait.
 
 **Accuracy limits, honestly:** Whisper's Bangla is good for everyday
 sentences but not perfect — names, English words mixed into Bangla, heavy
@@ -101,7 +108,7 @@ patchelf libssl-dev libxdo-dev libasound2-dev cmake clang`.
 
 **বলুন** হলো বাংলায় কথা বলে লেখার app। যেকোনো জায়গায়
 `Ctrl+Alt+D` চেপে ধরে বাংলায় বলুন, ছাড়লেই লেখা বসে যাবে।
-প্রথমবার একটা ভয়েস মডেল download করতে হবে (সুপারিশ: Small, 190 MB),
+প্রথমবার বাংলা ভয়েস মডেল download করতে হবে (Bangla Small, 190 MB — বাংলা হরফেই লিখবে),
 তারপর সম্পূর্ণ offline — আপনার কণ্ঠ কখনো internet-এ যাবে না।
 শেষে “দাঁড়ি” বললে দাঁড়ি (।), “নতুন লাইন” বললে নতুন লাইন হবে।
 

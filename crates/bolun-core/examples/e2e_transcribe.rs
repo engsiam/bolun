@@ -1,6 +1,7 @@
 //! E2E gate: WAV -> mixdown -> prepare_audio -> whisper(bn) -> clean.
 //! cargo run -p bolun-core --features whisper --example e2e_transcribe -- <model.bin> <file.wav>
-use bolun_core::{clean_transcript, mixdown_mono, prepare_audio, whisper_transcribe};
+use bolun_core::{clean_transcript, mixdown_mono, prepare_audio, WhisperEngine};
+use std::time::Instant;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (model, wav) = (&args[1], &args[2]);
@@ -36,12 +37,22 @@ fn main() {
         prepared.len() > 4000,
         "prepared audio too short - pipeline broken"
     );
-    let text = whisper_transcribe(
-        std::path::Path::new(model),
-        &prepared,
-        args.get(3).map(|s| s.as_str()).unwrap_or("bn"),
-    )
-    .unwrap();
+    let lang = args.get(3).map(|s| s.as_str()).unwrap_or("bn");
+    // Bench: cold load vs cached-engine dictations (v0.1.3 speed gate).
+    let t0 = Instant::now();
+    let engine = WhisperEngine::load(std::path::Path::new(model)).unwrap();
+    let load_ms = t0.elapsed().as_millis();
+    let mut text = String::new();
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let t = Instant::now();
+        text = engine.transcribe(&prepared, lang, true).unwrap();
+        times.push(t.elapsed().as_millis());
+    }
+    println!(
+        "BENCH load_ms={load_ms} cached_ms={times:?} audio_secs={:.2}",
+        prepared.len() as f32 / 16000.0
+    );
     let clean = clean_transcript(&text);
     println!("TRANSCRIPT: {clean}");
     assert!(!clean.is_empty(), "empty transcript");
@@ -54,5 +65,8 @@ fn main() {
         .chars()
         .any(|c| ('\u{0980}'..='\u{09FF}').contains(&c));
     println!("bangla_script={bangla_script} words={words}");
+    if args.get(4).map(|s| s.as_str()) == Some("require-bangla") {
+        assert!(bangla_script, "output is NOT Bangla script: {clean}");
+    }
     println!("E2E PASS");
 }

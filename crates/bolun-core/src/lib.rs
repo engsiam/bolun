@@ -95,9 +95,39 @@ pub struct ModelInfo {
     pub note_bn: String,
     pub note_en: String,
     pub recommended: bool,
+    /// Bangla fine-tune: outputs Bangla script, needs no_timestamps decoding.
+    #[serde(default)]
+    pub bangla_finetune: bool,
 }
 
 const HF: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
+
+#[allow(clippy::too_many_arguments)]
+fn model_url(
+    id: &str,
+    name: &str,
+    file: &str,
+    url: String,
+    size: u64,
+    sha: &str,
+    bn: &str,
+    en: &str,
+    rec: bool,
+    bangla_finetune: bool,
+) -> ModelInfo {
+    ModelInfo {
+        id: id.into(),
+        name: name.into(),
+        file: file.into(),
+        url,
+        size_bytes: size,
+        sha256: sha.into(),
+        note_bn: bn.into(),
+        note_en: en.into(),
+        recommended: rec,
+        bangla_finetune,
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn model(
@@ -110,23 +140,40 @@ fn model(
     en: &str,
     rec: bool,
 ) -> ModelInfo {
-    ModelInfo {
-        id: id.into(),
-        name: name.into(),
-        file: file.into(),
-        url: format!("{HF}/{file}"),
-        size_bytes: size,
-        sha256: sha.into(),
-        note_bn: bn.into(),
-        note_en: en.into(),
-        recommended: rec,
-    }
+    model_url(
+        id,
+        name,
+        file,
+        format!("{HF}/{file}"),
+        size,
+        sha,
+        bn,
+        en,
+        rec,
+        false,
+    )
 }
 
 /// Official whisper.cpp ggml models. Sizes + SHA-256 verified against the
 /// Hugging Face LFS metadata of ggerganov/whisper.cpp (25 Dec 2026).
 pub fn model_catalog() -> Vec<ModelInfo> {
     vec![
+        // Bangla fine-tune of Whisper small (bangla-speech-processing/BanglaASR,
+        // MIT; GGML q5_1 conversion by bhaskaro). Unlike stock Whisper it
+        // writes Bangla script instead of romanizing. SHA-256 verified
+        // against HF LFS metadata (25 Dec 2026).
+        model_url(
+            "bangla-small",
+            "Bangla Small (fine-tuned) ⭐",
+            "ggml-bangla-small-q5_1.bin",
+            "https://huggingface.co/bhaskaro/ainotes-whisper-bengali-q5_1/resolve/main/ggml-model.bin".into(),
+            190_085_487,
+            "a5a806b5832c18d0763d897ba01b1c3679910876417b4f7f2e3818d8eed85bde",
+            "বাংলা হরফে লেখে, দ্রুত — বাংলার জন্য এটাই সেরা।",
+            "Writes in Bangla script, fast — best choice for Bangla.",
+            true,
+            true,
+        ),
         model(
             "base-q5",
             "Base (quantized)",
@@ -143,9 +190,9 @@ pub fn model_catalog() -> Vec<ModelInfo> {
             "ggml-small-q5_1.bin",
             190_085_487,
             "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
-            "বাংলার জন্য সেরা ভারসাম্য — ভালো নির্ভুলতা, যুক্তিসংগত সাইজ।",
-            "Best balance for Bangla — good accuracy, reasonable size.",
-            true,
+            "Stock Whisper — বাংলা Roman হরফে লিখতে পারে। English-এর জন্য ভালো।",
+            "Stock Whisper — may romanize Bangla. Good for English.",
+            false,
         ),
         model(
             "small",
@@ -262,7 +309,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             shortcut: "Ctrl+Alt+D".into(),
-            model_id: "small-q5".into(),
+            model_id: "bangla-small".into(),
             language: "bn".into(),
             type_at_cursor: true,
             copy_to_clipboard: true,
@@ -291,6 +338,12 @@ impl Settings {
         // on Shohrab's PC. Move existing installs to the calmer default.
         if self.shortcut == "Ctrl+Shift+Space" {
             self.shortcut = "Ctrl+Alt+D".into();
+        }
+        // v0.1.3 migration: stock small was the old default and romanizes
+        // Bangla ("Hello, Kota Shunchi" on Shohrab's PC). Move Bangla users
+        // to the Bangla fine-tune that writes Bangla script.
+        if self.language == "bn" && matches!(self.model_id.as_str(), "small-q5" | "base-q5") {
+            self.model_id = "bangla-small".into();
         }
         if !matches!(self.mode.as_str(), "hold" | "toggle") {
             self.mode = "hold".into();
@@ -373,48 +426,88 @@ pub fn prepare_audio(raw_mono: &[f32], sample_rate: u32) -> Vec<f32> {
     trim_silence(&s16, WHISPER_SAMPLE_RATE, 0.008, 150)
 }
 
+/// Cached Whisper engine: the model context stays loaded in memory across
+/// dictations. v0.1.2 reloaded the model from disk on EVERY dictation —
+/// that was most of the wait Shohrab felt. Load once, transcribe fast.
+#[cfg(feature = "whisper")]
+pub struct WhisperEngine {
+    ctx: whisper_rs::WhisperContext,
+    pub model_path: std::path::PathBuf,
+}
+
+#[cfg(feature = "whisper")]
+impl WhisperEngine {
+    pub fn load(model_path: &std::path::Path) -> Result<Self, String> {
+        let ctx = whisper_rs::WhisperContext::new_with_params(
+            model_path.to_string_lossy().as_ref(),
+            whisper_rs::WhisperContextParameters::default(),
+        )
+        .map_err(|e| format!("model load failed: {e}"))?;
+        Ok(Self {
+            ctx,
+            model_path: model_path.to_path_buf(),
+        })
+    }
+
+    /// Fast dictation decode: greedy, temperature 0, no timestamps (required
+    /// by Bangla fine-tunes, faster for stock too), single segment, encoder
+    /// context sized to the audio instead of the full 30 s window.
+    pub fn transcribe(
+        &self,
+        samples: &[f32],
+        language: &str,
+        bangla_finetune: bool,
+    ) -> Result<String, String> {
+        use whisper_rs::{FullParams, SamplingStrategy};
+        let mut state = self.ctx.create_state().map_err(|e| e.to_string())?;
+        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        params.set_n_threads(
+            std::thread::available_parallelism()
+                .map(|n| n.get() as i32)
+                .unwrap_or(4)
+                .clamp(1, 8),
+        );
+        if language != "auto" {
+            params.set_language(Some(language));
+        }
+        params.set_no_context(true);
+        params.set_translate(false);
+        params.set_no_timestamps(true);
+        params.set_single_segment(true);
+        params.set_temperature(0.0);
+        params.set_no_speech_thold(0.6);
+        params.set_suppress_blank(true);
+        params.set_suppress_nst(true);
+        params.set_print_progress(false);
+        params.set_print_realtime(false);
+        params.set_print_timestamps(false);
+        // Encoder audio_ctx: 1500 frames = 30 s. Size to actual audio
+        // (+1 s headroom, min 3 s) — short dictation skips most encoder work.
+        let secs = samples.len() as f32 / WHISPER_SAMPLE_RATE as f32;
+        let ctx_frames = (((secs + 1.0) / 30.0 * 1500.0).ceil() as i32).clamp(150, 1500);
+        params.set_audio_ctx(ctx_frames);
+        let _ = bangla_finetune; // no_timestamps above is the fine-tune requirement
+        state
+            .full(params, samples)
+            .map_err(|e| format!("transcription failed: {e}"))?;
+        let mut out = String::new();
+        for seg in state.as_iter() {
+            if let Ok(text) = seg.to_str_lossy() {
+                out.push_str(&text);
+                out.push(' ');
+            }
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(feature = "whisper")]
 pub fn whisper_transcribe(
     model_path: &std::path::Path,
     samples: &[f32],
     language: &str,
 ) -> Result<String, String> {
-    use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
-    let ctx = WhisperContext::new_with_params(
-        model_path.to_string_lossy().as_ref(),
-        WhisperContextParameters::default(),
-    )
-    .map_err(|e| format!("model load failed: {e}"))?;
-    let mut state = ctx.create_state().map_err(|e| e.to_string())?;
-    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-    params.set_n_threads(
-        std::thread::available_parallelism()
-            .map(|n| n.get() as i32)
-            .unwrap_or(4)
-            .min(8),
-    );
-    if language != "auto" {
-        params.set_language(Some(language));
-    }
-    // NOTE: no Bangla initial_prompt — on base/small models it triggered a
-    // decoder repetition loop in E2E (25 Dec 2026). Language=bn alone is
-    // the reliable bias; script quality comes from model size.
-    params.set_no_context(true);
-    params.set_translate(false);
-    params.set_print_progress(false);
-    params.set_print_realtime(false);
-    params.set_print_timestamps(false);
-    state
-        .full(params, samples)
-        .map_err(|e| format!("transcription failed: {e}"))?;
-    let mut out = String::new();
-    for seg in state.as_iter() {
-        if let Ok(text) = seg.to_str_lossy() {
-            out.push_str(&text);
-            out.push(' ');
-        }
-    }
-    Ok(out)
+    WhisperEngine::load(model_path)?.transcribe(samples, language, false)
 }
 
 #[cfg(test)]
@@ -482,14 +575,15 @@ mod tests {
     #[test]
     fn catalog_is_sane() {
         let cat = model_catalog();
-        assert_eq!(cat.len(), 4);
+        assert_eq!(cat.len(), 5);
         assert_eq!(cat.iter().filter(|m| m.recommended).count(), 1);
         for m in &cat {
             assert!(m.url.starts_with("https://huggingface.co/"));
             assert_eq!(m.sha256.len(), 64);
             assert!(m.size_bytes > 10_000_000);
         }
-        assert!(model_by_id("small-q5").unwrap().recommended);
+        assert!(model_by_id("bangla-small").unwrap().recommended);
+        assert!(model_by_id("bangla-small").unwrap().bangla_finetune);
         assert!(model_by_id("nope").is_none());
     }
 
@@ -523,7 +617,7 @@ mod tests {
     fn settings_defaults_and_sanitize() {
         let s = Settings::default();
         assert_eq!(s.language, "bn");
-        assert_eq!(s.model_id, "small-q5");
+        assert_eq!(s.model_id, "bangla-small");
         let bad = Settings {
             model_id: "ghost".into(),
             language: "xx".into(),
@@ -531,7 +625,7 @@ mod tests {
             ..Default::default()
         }
         .sanitized();
-        assert_eq!(bad.model_id, "small-q5");
+        assert_eq!(bad.model_id, "bangla-small");
         assert_eq!(bad.language, "bn");
         assert_eq!(bad.shortcut, "Ctrl+Alt+D");
         assert_eq!(bad.mode, "hold");
@@ -591,7 +685,7 @@ mod tests {
                 HistoryEntry {
                     text: format!("t{i}"),
                     language: "bn".into(),
-                    model_id: "small-q5".into(),
+                    model_id: "bangla-small".into(),
                     duration_secs: 1.0,
                     at: i,
                 },
