@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-bolun-core = { path = "../crates/bolun-core" }
+bolun-core = { path = "../crates/bolun-core", features = ["whisper"] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
@@ -24,4 +24,3 @@ enigo = "0.2"
 arboard = "3"
 ureq = { version = "2", features = ["tls"] }
 sha2 = "0.10"
-whisper-rs = "0.16"

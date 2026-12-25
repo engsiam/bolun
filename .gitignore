@@ -5,3 +5,4 @@ src-tauri/target/
 src-tauri/gen/
 *.part
 .DS_Store
+e2e/

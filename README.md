@@ -118,3 +118,9 @@ open-source archive manager.
 MIT licensed. Issues and pull requests welcome — see
 [CONTRIBUTING.md](CONTRIBUTING.md). If Bolun saves you typing, a ⭐ helps
 other Bangla speakers find it.
+
+## Troubleshooting
+
+- **Shortcut does nothing:** another app may own Ctrl+Shift+Space. Bolun auto-tries Ctrl+Alt+Space, then Ctrl+Shift+D — the Diagnostics panel in the app shows which shortcut is active. You can also dictate from the mic button or tray menu.
+- **Nothing appears after speaking:** open the app → Diagnostics: model downloaded? microphone found? Use the 3-second test button. Errors now show on the floating pill and in the log (Open logs button).
+- **No sound warning:** check Windows Settings → Privacy → Microphone allows desktop apps, and the correct input device is default.

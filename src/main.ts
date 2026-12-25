@@ -11,7 +11,7 @@ interface Model {
   recommended: boolean; downloaded: boolean;
 }
 interface HistoryEntry { text: string; language: string; at: number; duration_secs: number; }
-interface AppInfo { settings: Settings; models: Model[]; history: HistoryEntry[]; version: string; mic_name: string | null; }
+interface AppInfo { settings: Settings; models: Model[]; history: HistoryEntry[]; version: string; mic_name: string | null; shortcut_ok: boolean; active_shortcut: string; last_error: string; }
 
 const STR = {
   bn: {
@@ -32,6 +32,15 @@ const STR = {
     save: "Save", saved: "Save হয়েছে ✓", mic: (m: string) => `Microphone: ${m}`,
     history: "আগের লেখা", clear: "মুছুন", empty: "এখনো কিছু বলা হয়নি।",
     copyBtn: "Copy",
+    firstRun: "Bolun কাজ করতে একটা ভয়েস মডেল লাগবে (একবার download, তারপর পুরো offline)।",
+    firstRunBtn: "Base মডেল download করুন (60 MB, দ্রুত)",
+    diag: "পরীক্ষা / Diagnostics", test: "🎙 ৩ সেকেন্ডের test", logs: "Log খুলুন",
+    shortcutOk: (s: string) => `✅ Shortcut চালু: ${s}`,
+    shortcutBad: "❌ Shortcut চালু হয়নি — অন্য app দখল করে আছে। নিচের mic button বা tray থেকে বলুন, অথবা settings-এ shortcut বদলান।",
+    modelOk: "✅ ভয়েস মডেল আছে", modelBad: "❌ ভয়েস মডেল নেই — উপরে download করুন",
+    micOk: (m: string) => `✅ Microphone: ${m}`, micBad: "❌ Microphone পাওয়া যায়নি",
+    lastErr: (e: string) => `শেষ সমস্যা: ${e}`,
+    busy: "একটু অপেক্ষা করুন, কাজ চলছে…", noSound: "শব্দ আসছে না — mic check করুন",
   },
   en: {
     tagline: "Speak Bangla, get text — fully offline",
@@ -51,6 +60,15 @@ const STR = {
     save: "Save", saved: "Saved ✓", mic: (m: string) => `Microphone: ${m}`,
     history: "History", clear: "Clear", empty: "Nothing dictated yet.",
     copyBtn: "Copy",
+    firstRun: "Bolun needs a voice model (download once, then fully offline).",
+    firstRunBtn: "Download Base model (60 MB, quick)",
+    diag: "Test / Diagnostics", test: "🎙 3-second test", logs: "Open logs",
+    shortcutOk: (s: string) => `✅ Shortcut active: ${s}`,
+    shortcutBad: "❌ Shortcut could not register — another app owns it. Use the mic button/tray, or change it in settings.",
+    modelOk: "✅ Voice model ready", modelBad: "❌ No voice model — download above",
+    micOk: (m: string) => `✅ Microphone: ${m}`, micBad: "❌ No microphone found",
+    lastErr: (e: string) => `Last error: ${e}`,
+    busy: "Please wait, working…", noSound: "No sound coming in — check your mic",
   },
 };
 
@@ -90,6 +108,19 @@ function render() {
     `Bolun v${info.version} · Md. Shohrab Hossain / <a href="https://infinisoftech.com">INFINISOFT TECHNOLOGY</a>` +
     ` · <a href="https://github.com/engsiam/bolun">github.com/engsiam/bolun</a> · MIT`;
 
+  const anyModel = info.models.some((m) => m.downloaded);
+  $("firstRun").style.display = anyModel ? "none" : "block";
+  $("firstRunText").textContent = x.firstRun;
+  $("firstRunBtn").textContent = x.firstRunBtn;
+  $("diagTitle").textContent = x.diag;
+  $("testBtn").textContent = x.test;
+  $("logsBtn").textContent = x.logs;
+  $("diag").innerHTML = [
+    info.shortcut_ok ? x.shortcutOk(info.active_shortcut) : x.shortcutBad,
+    anyModel ? x.modelOk : x.modelBad,
+    info.mic_name ? x.micOk(info.mic_name) : x.micBad,
+    info.last_error ? x.lastErr(info.last_error) : "",
+  ].filter(Boolean).join("<br>");
   $("models").innerHTML = info.models.map((m) => `
     <div class="row">
       <div class="grow"><b>${m.name}</b> <span class="small">${mb(m.size_bytes)}</span>
@@ -131,6 +162,9 @@ async function refresh() {
 }
 
 $("micBtn").addEventListener("click", () => invoke("toggle"));
+$("testBtn").addEventListener("click", () => invoke("test_dictation"));
+$("logsBtn").addEventListener("click", () => invoke("open_logs"));
+$("firstRunBtn").addEventListener("click", () => invoke("download_model", { modelId: "base-q5" }));
 $("saveBtn").addEventListener("click", async () => {
   info.settings.shortcut = ($("shortcut") as HTMLInputElement).value;
   info.settings.language = ($("language") as HTMLSelectElement).value;
@@ -157,7 +191,7 @@ listen<{ state: string; message: string; text: string | null }>("bolun://status"
   const { state, message, text } = e.payload;
   const x = t();
   $("micBtn").classList.toggle("recording", state === "recording");
-  if (state === "recording") $("status").innerHTML = x.recording;
+  if (state === "recording") $("status").innerHTML = message === "no-sound" ? `<b>${x.noSound}</b>` : x.recording;
   else if (state === "transcribing") $("status").innerHTML = x.transcribing;
   else if (state === "done") {
     $("status").innerHTML = x.done;
@@ -170,7 +204,9 @@ listen<{ state: string; message: string; text: string | null }>("bolun://status"
   } else if (state === "error") {
     $("status").textContent =
       message === "model-missing" ? x.modelMissing :
-      message === "no-speech" ? x.noSpeech : message;
+      message === "no-speech" ? x.noSpeech :
+      message === "busy" ? x.busy : message;
+    refresh();
   } else if (state === "idle") {
     $("dlProgress").style.display = "none";
     refresh();

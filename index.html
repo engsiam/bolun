@@ -25,6 +25,12 @@
     <div class="result" id="result"></div>
   </section>
 
+  <section class="card" id="firstRun" style="display:none;border:2px solid #f5a623">
+    <h2 id="firstRunTitle">প্রথমে ভয়েস মডেল download করুন</h2>
+    <p id="firstRunText"></p>
+    <button class="btn primary" id="firstRunBtn" style="font-size:16px;padding:10px 22px"></button>
+  </section>
+
   <section class="card">
     <h2 id="modelsTitle">ভয়েস মডেল</h2>
     <div id="models"></div>
@@ -46,6 +52,15 @@
       <label class="switch"><input type="checkbox" id="voiceCommands" /><i></i></label></div>
     <div class="row"><div class="grow small" id="micInfo"></div>
       <button class="btn primary" id="saveBtn"></button></div>
+  </section>
+
+  <section class="card">
+    <h2 id="diagTitle">পরীক্ষা / Diagnostics</h2>
+    <div id="diag" class="small" style="line-height:1.9"></div>
+    <div class="row">
+      <button class="btn primary" id="testBtn"></button>
+      <button class="btn" id="logsBtn"></button>
+    </div>
   </section>
 
   <section class="card">

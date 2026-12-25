@@ -314,6 +314,25 @@ mod tests {
     }
 
     #[test]
+    fn prepare_audio_synthetic_speech_burst() {
+        // 0.5s silence + 1s 200Hz tone at 48kHz + 0.5s silence
+        let mut raw = vec![0f32; 24_000];
+        for i in 0..48_000 {
+            raw.push((i as f32 * 200.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5);
+        }
+        raw.extend(vec![0f32; 24_000]);
+        let out = prepare_audio(&raw, 48_000);
+        assert!(
+            out.len() > 12_000 && out.len() < 22_000,
+            "len {}",
+            out.len()
+        );
+        assert!(peak_level(&out) > 0.4);
+        // pure silence prepares to empty (app then says no-speech, visibly)
+        assert!(prepare_audio(&vec![0f32; 48_000], 48_000).is_empty());
+    }
+
+    #[test]
     fn resample_48k_to_16k_third_length() {
         let input = vec![0.5f32; 48_000];
         let out = resample(&input, 48_000, WHISPER_SAMPLE_RATE);
@@ -421,4 +440,58 @@ mod tests {
         assert_eq!(h.len(), HISTORY_LIMIT);
         assert_eq!(h[0].text, "t249");
     }
+}
+
+// ------------------------------------------------------------- pipeline ---
+
+/// Exact audio preparation the app runs before Whisper: resample to 16 kHz
+/// and trim silence. Empty result = nothing audible was captured.
+pub fn prepare_audio(raw_mono: &[f32], sample_rate: u32) -> Vec<f32> {
+    let s16 = resample(raw_mono, sample_rate, WHISPER_SAMPLE_RATE);
+    trim_silence(&s16, WHISPER_SAMPLE_RATE, 0.008, 150)
+}
+
+#[cfg(feature = "whisper")]
+pub fn whisper_transcribe(
+    model_path: &std::path::Path,
+    samples: &[f32],
+    language: &str,
+) -> Result<String, String> {
+    use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+    let ctx = WhisperContext::new_with_params(
+        model_path.to_string_lossy().as_ref(),
+        WhisperContextParameters::default(),
+    )
+    .map_err(|e| format!("model load failed: {e}"))?;
+    let mut state = ctx.create_state().map_err(|e| e.to_string())?;
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    params.set_n_threads(
+        std::thread::available_parallelism()
+            .map(|n| n.get() as i32)
+            .unwrap_or(4)
+            .min(8),
+    );
+    if language != "auto" {
+        params.set_language(Some(language));
+    }
+    if language == "bn" {
+        // Bias Whisper to Bangla script; without this, smaller models
+        // often emit Roman transliteration of Bangla speech.
+        params.set_initial_prompt("আমি বাংলায় কথা বলছি। আজকের দিনটা খুব সুন্দর।");
+    }
+    params.set_translate(false);
+    params.set_print_progress(false);
+    params.set_print_realtime(false);
+    params.set_print_timestamps(false);
+    state
+        .full(params, samples)
+        .map_err(|e| format!("transcription failed: {e}"))?;
+    let mut out = String::new();
+    for seg in state.as_iter() {
+        if let Ok(text) = seg.to_str_lossy() {
+            out.push_str(&text);
+            out.push(' ');
+        }
+    }
+    Ok(out)
 }

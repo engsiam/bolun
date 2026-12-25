@@ -5,6 +5,14 @@ edition.workspace = true
 license.workspace = true
 description = "Core library for Bolun — Bangla offline dictation (audio, models, text, history)"
 
+[features]
+whisper = ["dep:whisper-rs"]
+
 [dependencies]
+whisper-rs = { version = "0.16", optional = true }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
+
+[[example]]
+name = "e2e_transcribe"
+required-features = ["whisper"]

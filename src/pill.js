@@ -8,14 +8,25 @@ document.getElementById("cancelBtn").addEventListener("click", () => invoke("can
 listen("bolun://status", (e) => {
     const { state, message, text } = e.payload;
     dot.className = "dot" + (state === "transcribing" ? " busy" : state === "done" ? " done" : "");
+    const ERR = {
+        "no-speech": "কিছু শোনা যায়নি — আবার বলুন",
+        "model-missing": "আগে ভয়েস মডেল download করুন",
+        "no-mic": "Microphone পাওয়া যায়নি",
+        "mic-error": "Microphone-এ সমস্যা হয়েছে",
+        "busy": "একটু অপেক্ষা করুন, কাজ চলছে…",
+        "no-sound": "শব্দ আসছে না — mic check করুন",
+        "clipboard-failed": "Clipboard-এ রাখা যায়নি",
+        "paste-failed": "Paste করা যায়নি — clipboard থেকে বসান",
+        "shortcut-failed": "Shortcut কাজ করছে না — app খুলুন",
+    };
     if (state === "recording")
-        label.textContent = "শুনছি… বলুন";
+        label.textContent = message === "no-sound" ? ERR["no-sound"] : "শুনছি… বলুন";
     else if (state === "transcribing")
         label.textContent = "লেখা তৈরি হচ্ছে…";
     else if (state === "done")
         label.textContent = text ? `✓ ${text}` : "✓ হয়ে গেছে";
     else if (state === "error")
-        label.textContent = message === "no-speech" ? "কিছু শোনা যায়নি" : message;
+        label.textContent = ERR[message] ?? `সমস্যা: ${message}`;
 });
 listen("bolun://level", (e) => {
     bars.forEach((bar, i) => {
