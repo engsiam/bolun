@@ -99,6 +99,7 @@ pub struct ModelInfo {
 
 const HF: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
+#[allow(clippy::too_many_arguments)]
 fn model(
     id: &str,
     name: &str,
