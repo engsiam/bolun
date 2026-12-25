@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","description":"Default capability for Bolun windows","identifier":"default","permissions":["core:default","core:event:allow-listen","core:window:allow-start-dragging","core:window:allow-minimize","core:window:allow-close","global-shortcut:default"],"windows":["main","pill"]}

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8" />
+<title>Bolun</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { background: transparent; font-family: "Noto Sans Bengali","Hind Siliguri","Segoe UI",system-ui,sans-serif; overflow: hidden; }
+  #pill {
+    margin: 8px; height: 64px; border-radius: 32px; display: flex; align-items: center; gap: 12px;
+    padding: 0 20px; background: rgba(26,20,13,.96); color: #f5ead9;
+    border: 1px solid #4a3a22; box-shadow: 0 14px 40px rgba(0,0,0,.5);
+    -webkit-app-region: drag; user-select: none;
+  }
+  .dot { width: 14px; height: 14px; border-radius: 50%; background: #e5604f; flex: none; animation: blink 1s infinite; }
+  .dot.busy { background: #f5a623; animation: none; }
+  .dot.done { background: #57c785; animation: none; }
+  @keyframes blink { 50% { opacity: .25; } }
+  #label { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+  #bars { display: flex; align-items: center; gap: 3px; height: 30px; }
+  #bars i { width: 4px; border-radius: 2px; background: #f5a623; height: 5px; transition: height .08s; }
+  button {
+    -webkit-app-region: no-drag; border: none; cursor: pointer; border-radius: 99px;
+    padding: 8px 16px; font-family: inherit; font-size: 14px; font-weight: 700;
+    background: #f5a623; color: #2b1c05;
+  }
+  button.ghost { background: transparent; color: #b8a88f; padding: 8px 10px; }
+</style>
+</head>
+<body>
+<div id="pill">
+  <div class="dot" id="dot"></div>
+  <div id="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div id="label">শুনছি… বলুন</div>
+  <button class="ghost" id="cancelBtn">✕</button>
+  <button id="stopBtn">হয়ে গেছে</button>
+</div>
+<script type="module" src="/src/pill.ts"></script>
+</body>
+</html>

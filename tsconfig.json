@@ -1,0 +1,1 @@
+{"compilerOptions":{"forceConsistentCasingInFileNames":true,"module":"ESNext","moduleResolution":"bundler","skipLibCheck":true,"strict":true,"target":"ES2021","types":["vite/client"]},"include":["src"]}

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Bolun — বলুন</title>
+<link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+<header data-tauri-drag-region>
+  <div class="logo">ব</div>
+  <div>
+    <h1>Bolun <span class="bn">বলুন</span></h1>
+    <div class="tag" id="tagline">বাংলায় বলুন, লেখা হয়ে যাবে — internet ছাড়াই</div>
+  </div>
+  <div class="spacer"></div>
+  <button class="btn" id="langToggle">English</button>
+  <button class="btn" id="themeToggle">☀</button>
+</header>
+<main>
+  <section class="card hero">
+    <button class="micbtn" id="micBtn" title="Dictate">🎙</button>
+    <div class="status" id="status"></div>
+    <div class="level"><div id="levelBar"></div></div>
+    <div class="result" id="result"></div>
+  </section>
+
+  <section class="card">
+    <h2 id="modelsTitle">ভয়েস মডেল</h2>
+    <div id="models"></div>
+    <div class="progress" id="dlProgress"><div id="dlBar"></div></div>
+    <p class="small" id="modelsNote"></p>
+  </section>
+
+  <section class="card">
+    <h2 id="settingsTitle">সেটিংস</h2>
+    <div class="row"><div class="grow"><b id="shortcutLabel"></b><div class="small" id="shortcutHint"></div></div>
+      <input type="text" id="shortcut" size="18" /></div>
+    <div class="row"><div class="grow"><b id="languageLabel"></b></div>
+      <select id="language"><option value="bn">বাংলা</option><option value="en">English</option><option value="auto">Auto</option></select></div>
+    <div class="row"><div class="grow"><b id="typeLabel"></b><div class="small" id="typeHint"></div></div>
+      <label class="switch"><input type="checkbox" id="typeAtCursor" /><i></i></label></div>
+    <div class="row"><div class="grow"><b id="copyLabel"></b></div>
+      <label class="switch"><input type="checkbox" id="copyClipboard" /><i></i></label></div>
+    <div class="row"><div class="grow"><b id="voiceCmdLabel"></b><div class="small" id="voiceCmdHint"></div></div>
+      <label class="switch"><input type="checkbox" id="voiceCommands" /><i></i></label></div>
+    <div class="row"><div class="grow small" id="micInfo"></div>
+      <button class="btn primary" id="saveBtn"></button></div>
+  </section>
+
+  <section class="card">
+    <h2><span id="historyTitle"></span>
+      <button class="btn" id="clearHistory" style="float:right"></button></h2>
+    <div id="history"></div>
+  </section>
+</main>
+<footer id="about"></footer>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & publish (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            args: --bundles nsis,msi
+          - name: macOS (Universal)
+            os: macos-latest
+            args: --target universal-apple-darwin --bundles dmg,app
+          - name: Linux
+            os: ubuntu-22.04
+            args: --bundles appimage,deb
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Add macOS Rust targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+      - name: Install Linux system dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev libasound2-dev cmake clang
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Build app and create GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Bolun ${{ github.ref_name }}"
+          releaseBody: |
+            🎙 **Bolun (বলুন) ${{ github.ref_name }}** — Bangla offline dictation for **Windows, macOS and Linux**.
+
+            Press `Ctrl+Shift+Space` in any app, speak Bangla, press again — text appears at your cursor. Fully offline Whisper, no account, your voice never leaves your PC.
+
+            **Download:**
+            - Windows: `Bolun_*_x64-setup.exe` (recommended) or `.msi`
+            - macOS: `.dmg` (Apple Silicon + Intel). Unsigned: first launch right-click → Open; grant Microphone + Accessibility.
+            - Linux: `.AppImage` or `.deb`
+
+            First run downloads a voice model (60–540 MB, SHA-256 verified); after that everything works offline.
+
+            Windows SmartScreen note: the installer is not yet code-signed. If SmartScreen appears: More info → Run anyway.
+
+            By Md. Shohrab Hossain / INFINISOFT TECHNOLOGY — https://infinisoftech.com
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}

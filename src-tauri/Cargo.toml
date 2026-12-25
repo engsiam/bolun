@@ -1,0 +1,27 @@
+[package]
+name = "bolun"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Bolun — Bangla offline dictation for Windows, macOS and Linux"
+
+[lib]
+name = "bolun_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+bolun-core = { path = "../crates/bolun-core" }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+cpal = "0.15"
+enigo = "0.2"
+arboard = "3"
+ureq = { version = "2", features = ["tls"] }
+sha2 = "0.10"
+whisper-rs = "0.16"
