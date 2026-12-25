@@ -457,9 +457,9 @@ fn whisper_transcribe(
         .full(params, samples)
         .map_err(|e| format!("transcription failed: {e}"))?;
     let mut out = String::new();
-    for i in 0..state.full_n_segments() {
-        if let Ok(seg) = state.full_get_segment_text(i) {
-            out.push_str(&seg);
+    for seg in state.as_iter() {
+        if let Ok(text) = seg.to_str_lossy() {
+            out.push_str(&text);
             out.push(' ');
         }
     }
