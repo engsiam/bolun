@@ -18,7 +18,7 @@
         "alwaysOnTop": true,
         "decorations": false,
         "focus": false,
-        "height": 84,
+        "height": 110,
         "label": "pill",
         "resizable": false,
         "skipTaskbar": true,
@@ -26,7 +26,7 @@
         "transparent": true,
         "url": "pill.html",
         "visible": false,
-        "width": 380
+        "width": 460
       }
     ]
   },
@@ -66,5 +66,5 @@
   },
   "identifier": "com.infinisoftech.bolun",
   "productName": "Bolun",
-  "version": "0.1.1"
+  "version": "0.1.2"
 }

@@ -33,6 +33,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Playwright UI E2E (wizard, recorder, pill, states)
+        run: node tests/e2e.mjs
 
   app:
     name: App check (${{ matrix.os }})

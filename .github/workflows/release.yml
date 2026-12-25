@@ -58,7 +58,7 @@ jobs:
           releaseBody: |
             🎙 **Bolun (বলুন) ${{ github.ref_name }}** — Bangla offline dictation for **Windows, macOS and Linux**.
 
-            Press `Ctrl+Shift+Space` in any app, speak Bangla, press again — text appears at your cursor. Fully offline Whisper, no account, your voice never leaves your PC.
+            Hold `Ctrl+Alt+D` in any app, speak Bangla, release — text appears at your cursor (toggle mode also available). Fully offline Whisper, no account, your voice never leaves your PC.
 
             **Download:**
             - Windows: `Bolun_*_x64-setup.exe` (recommended) or `.msi`

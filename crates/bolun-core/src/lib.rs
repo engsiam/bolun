@@ -252,12 +252,16 @@ pub struct Settings {
     pub ui_language: String, // "bn" | "en"
     pub theme: String,       // "dark" | "light"
     pub voice_commands: bool,
+    /// "hold" (hold-to-talk, release stops) or "toggle" (press on, press off).
+    pub mode: String,
+    /// First-run wizard completed (mic test + model + test dictation).
+    pub wizard_done: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            shortcut: "Ctrl+Shift+Space".into(),
+            shortcut: "Ctrl+Alt+D".into(),
             model_id: "small-q5".into(),
             language: "bn".into(),
             type_at_cursor: true,
@@ -265,6 +269,8 @@ impl Default for Settings {
             ui_language: "bn".into(),
             theme: "dark".into(),
             voice_commands: true,
+            mode: "hold".into(),
+            wizard_done: false,
         }
     }
 }
@@ -280,7 +286,62 @@ impl Settings {
         if self.shortcut.trim().is_empty() {
             self.shortcut = Settings::default().shortcut;
         }
+        // v0.1.2 migration: Ctrl+Shift+Space collides with Windows IME /
+        // dictation switching and key-repeat toggled recording off instantly
+        // on Shohrab's PC. Move existing installs to the calmer default.
+        if self.shortcut == "Ctrl+Shift+Space" {
+            self.shortcut = "Ctrl+Alt+D".into();
+        }
+        if !matches!(self.mode.as_str(), "hold" | "toggle") {
+            self.mode = "hold".into();
+        }
         self
+    }
+}
+
+// ---------------------------------------------------------- shortcut gate ---
+
+/// Ignore shortcut presses closer together than this (key auto-repeat and
+/// double-fire from IME layers toggled recording on->off instantly, v0.1.1).
+pub const SHORTCUT_DEBOUNCE_MS: u64 = 600;
+/// A recording cannot be stopped before this long, whatever the key does.
+pub const MIN_RECORDING_MS: u64 = 800;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutAction {
+    Start,
+    Stop,
+    Ignore,
+}
+
+/// Pure decision for one global-shortcut event. `ms_since_last_press` is
+/// None for the very first press; `recording_elapsed_ms` is None when idle.
+pub fn shortcut_action(
+    mode: &str,
+    pressed: bool,
+    recording_elapsed_ms: Option<u64>,
+    ms_since_last_press: Option<u64>,
+) -> ShortcutAction {
+    if pressed {
+        if ms_since_last_press.is_some_and(|ms| ms < SHORTCUT_DEBOUNCE_MS) {
+            return ShortcutAction::Ignore; // key repeat / double-fire
+        }
+        match recording_elapsed_ms {
+            None => ShortcutAction::Start,
+            Some(elapsed) => {
+                if mode == "toggle" && elapsed >= MIN_RECORDING_MS {
+                    ShortcutAction::Stop
+                } else {
+                    ShortcutAction::Ignore // hold mode: press never stops
+                }
+            }
+        }
+    } else {
+        // Release only stops in hold-to-talk, and only after the minimum.
+        match recording_elapsed_ms {
+            Some(elapsed) if mode == "hold" && elapsed >= MIN_RECORDING_MS => ShortcutAction::Stop,
+            _ => ShortcutAction::Ignore,
+        }
     }
 }
 
@@ -301,6 +362,59 @@ pub const HISTORY_LIMIT: usize = 200;
 pub fn push_history(history: &mut Vec<HistoryEntry>, entry: HistoryEntry) {
     history.insert(0, entry);
     history.truncate(HISTORY_LIMIT);
+}
+
+// ------------------------------------------------------------- pipeline ---
+
+/// Exact audio preparation the app runs before Whisper: resample to 16 kHz
+/// and trim silence. Empty result = nothing audible was captured.
+pub fn prepare_audio(raw_mono: &[f32], sample_rate: u32) -> Vec<f32> {
+    let s16 = resample(raw_mono, sample_rate, WHISPER_SAMPLE_RATE);
+    trim_silence(&s16, WHISPER_SAMPLE_RATE, 0.008, 150)
+}
+
+#[cfg(feature = "whisper")]
+pub fn whisper_transcribe(
+    model_path: &std::path::Path,
+    samples: &[f32],
+    language: &str,
+) -> Result<String, String> {
+    use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+    let ctx = WhisperContext::new_with_params(
+        model_path.to_string_lossy().as_ref(),
+        WhisperContextParameters::default(),
+    )
+    .map_err(|e| format!("model load failed: {e}"))?;
+    let mut state = ctx.create_state().map_err(|e| e.to_string())?;
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    params.set_n_threads(
+        std::thread::available_parallelism()
+            .map(|n| n.get() as i32)
+            .unwrap_or(4)
+            .min(8),
+    );
+    if language != "auto" {
+        params.set_language(Some(language));
+    }
+    // NOTE: no Bangla initial_prompt — on base/small models it triggered a
+    // decoder repetition loop in E2E (25 Dec 2026). Language=bn alone is
+    // the reliable bias; script quality comes from model size.
+    params.set_no_context(true);
+    params.set_translate(false);
+    params.set_print_progress(false);
+    params.set_print_realtime(false);
+    params.set_print_timestamps(false);
+    state
+        .full(params, samples)
+        .map_err(|e| format!("transcription failed: {e}"))?;
+    let mut out = String::new();
+    for seg in state.as_iter() {
+        if let Ok(text) = seg.to_str_lossy() {
+            out.push_str(&text);
+            out.push(' ');
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -419,7 +533,53 @@ mod tests {
         .sanitized();
         assert_eq!(bad.model_id, "small-q5");
         assert_eq!(bad.language, "bn");
-        assert_eq!(bad.shortcut, "Ctrl+Shift+Space");
+        assert_eq!(bad.shortcut, "Ctrl+Alt+D");
+        assert_eq!(bad.mode, "hold");
+    }
+
+    #[test]
+    fn shortcut_gate_debounce_and_modes() {
+        use ShortcutAction::*;
+        // first press starts (both modes)
+        assert_eq!(shortcut_action("hold", true, None, None), Start);
+        assert_eq!(shortcut_action("toggle", true, None, Some(5000)), Start);
+        // key repeat 100ms later while recording: ignored, never stops
+        assert_eq!(
+            shortcut_action("toggle", true, Some(100), Some(100)),
+            Ignore
+        );
+        assert_eq!(shortcut_action("hold", true, Some(100), Some(100)), Ignore);
+        // toggle: deliberate second press after min duration stops
+        assert_eq!(
+            shortcut_action("toggle", true, Some(2000), Some(2000)),
+            Stop
+        );
+        // toggle: too-early second press ignored (recording survives)
+        assert_eq!(
+            shortcut_action("toggle", true, Some(500), Some(900)),
+            Ignore
+        );
+        // hold: release after min stops; early release ignored by gate
+        assert_eq!(shortcut_action("hold", false, Some(2000), Some(2000)), Stop);
+        assert_eq!(shortcut_action("hold", false, Some(300), Some(300)), Ignore);
+        // toggle: release never stops; hold: second press never stops
+        assert_eq!(
+            shortcut_action("toggle", false, Some(2000), Some(2000)),
+            Ignore
+        );
+        assert_eq!(
+            shortcut_action("hold", true, Some(2000), Some(2000)),
+            Ignore
+        );
+        // release while idle: nothing
+        assert_eq!(shortcut_action("hold", false, None, Some(2000)), Ignore);
+        // migrated default shortcut
+        let old = Settings {
+            shortcut: "Ctrl+Shift+Space".into(),
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(old.shortcut, "Ctrl+Alt+D");
     }
 
     #[test]
@@ -440,58 +600,4 @@ mod tests {
         assert_eq!(h.len(), HISTORY_LIMIT);
         assert_eq!(h[0].text, "t249");
     }
-}
-
-// ------------------------------------------------------------- pipeline ---
-
-/// Exact audio preparation the app runs before Whisper: resample to 16 kHz
-/// and trim silence. Empty result = nothing audible was captured.
-pub fn prepare_audio(raw_mono: &[f32], sample_rate: u32) -> Vec<f32> {
-    let s16 = resample(raw_mono, sample_rate, WHISPER_SAMPLE_RATE);
-    trim_silence(&s16, WHISPER_SAMPLE_RATE, 0.008, 150)
-}
-
-#[cfg(feature = "whisper")]
-pub fn whisper_transcribe(
-    model_path: &std::path::Path,
-    samples: &[f32],
-    language: &str,
-) -> Result<String, String> {
-    use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
-    let ctx = WhisperContext::new_with_params(
-        model_path.to_string_lossy().as_ref(),
-        WhisperContextParameters::default(),
-    )
-    .map_err(|e| format!("model load failed: {e}"))?;
-    let mut state = ctx.create_state().map_err(|e| e.to_string())?;
-    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-    params.set_n_threads(
-        std::thread::available_parallelism()
-            .map(|n| n.get() as i32)
-            .unwrap_or(4)
-            .min(8),
-    );
-    if language != "auto" {
-        params.set_language(Some(language));
-    }
-    if language == "bn" {
-        // Bias Whisper to Bangla script; without this, smaller models
-        // often emit Roman transliteration of Bangla speech.
-        params.set_initial_prompt("আমি বাংলায় কথা বলছি। আজকের দিনটা খুব সুন্দর।");
-    }
-    params.set_translate(false);
-    params.set_print_progress(false);
-    params.set_print_realtime(false);
-    params.set_print_timestamps(false);
-    state
-        .full(params, samples)
-        .map_err(|e| format!("transcription failed: {e}"))?;
-    let mut out = String::new();
-    for seg in state.as_iter() {
-        if let Ok(text) = seg.to_str_lossy() {
-            out.push_str(&text);
-            out.push(' ');
-        }
-    }
-    Ok(out)
 }

@@ -12,7 +12,7 @@ const STR = {
         models: "ভয়েস মডেল (একবার download, তারপর offline)",
         modelsNote: "মডেল আপনার PC-তেই থাকে, কণ্ঠ কখনো internet-এ যায় না। Download-এর পর SHA-256 checksum যাচাই হয়।",
         recommended: "সুপারিশ", downloaded: "✓ আছে", download: "Download", use: "ব্যবহার করুন", inUse: "চলছে",
-        settings: "সেটিংস", shortcut: "Global shortcut", shortcutHint: "যেমন Ctrl+Shift+Space",
+        settings: "সেটিংস", shortcut: "Global shortcut", shortcutHint: "যেমন Ctrl+Alt+D — ⌨ button চেপে নিজের shortcut বসান",
         language: "বলার ভাষা", type: "Cursor-এ লিখে দাও", typeHint: "যে app-এ আছেন সেখানে সরাসরি লেখা বসবে",
         copy: "Clipboard-এও রাখো", voiceCmd: "ভয়েস কমান্ড",
         voiceCmdHint: "শেষে “দাঁড়ি”, “কমা”, “নতুন লাইন” বললে চিহ্ন বসবে",
@@ -28,6 +28,15 @@ const STR = {
         micOk: (m) => `✅ Microphone: ${m}`, micBad: "❌ Microphone পাওয়া যায়নি",
         lastErr: (e) => `শেষ সমস্যা: ${e}`,
         busy: "একটু অপেক্ষা করুন, কাজ চলছে…", noSound: "শব্দ আসছে না — mic check করুন",
+        pressHold: (s) => `যেকোনো app-এ <kbd>${s}</kbd> <b>চেপে ধরে</b> বলুন, ছাড়লেই লেখা বসবে`,
+        mode: "বলার ধরন", modeHint: "Hold = চেপে ধরে বলুন, ছাড়লেই শেষ। Toggle = একবার চাপে শুরু, আবার চাপে শেষ।",
+        recordBtn: "⌨ চাপুন", recordingKeys: "এখন shortcut-এর key গুলো একসাথে চাপুন…",
+        wizTitle: "শুরু করুন — ৩ ধাপে ready",
+        wiz1: "১. Microphone test", wiz1Hint: "২ সেকেন্ড বলুন, শব্দ আসছে কিনা যাচাই হবে", wizMic: "Mic test",
+        wiz2: "২. ভয়েস মডেল download", wiz2Hint: "একবার download, তারপর পুরো offline (60 MB)",
+        wiz3: "৩. Test dictation", wiz3Hint: "৩ সেকেন্ড বাংলায় বলুন, লেখা আসে কিনা দেখুন", wizTest: "Test করুন",
+        wizDone: "✅ সব ready! এখন যেকোনো app-এ shortcut চেপে ধরে বাংলায় বলুন।",
+        micOkMsg: "✅ Microphone ঠিক আছে", keepTalking: "<b>শুনছি…</b> বলতে থাকুন",
     },
     en: {
         tagline: "Speak Bangla, get text — fully offline",
@@ -40,7 +49,7 @@ const STR = {
         models: "Voice model (download once, then offline)",
         modelsNote: "The model stays on your PC; your voice never leaves it. Downloads are SHA-256 verified.",
         recommended: "Recommended", downloaded: "✓ Ready", download: "Download", use: "Use", inUse: "In use",
-        settings: "Settings", shortcut: "Global shortcut", shortcutHint: "e.g. Ctrl+Shift+Space",
+        settings: "Settings", shortcut: "Global shortcut", shortcutHint: "e.g. Ctrl+Alt+D — or record your own with ⌨",
         language: "Dictation language", type: "Type at cursor", typeHint: "Text lands directly in the app you are using",
         copy: "Also copy to clipboard", voiceCmd: "Voice commands",
         voiceCmdHint: "End with “দাঁড়ি”, “কমা”, “নতুন লাইন” / “full stop” for punctuation",
@@ -56,9 +65,20 @@ const STR = {
         micOk: (m) => `✅ Microphone: ${m}`, micBad: "❌ No microphone found",
         lastErr: (e) => `Last error: ${e}`,
         busy: "Please wait, working…", noSound: "No sound coming in — check your mic",
+        pressHold: (s) => `In any app <b>hold</b> <kbd>${s}</kbd>, speak, release — text appears`,
+        mode: "Dictation mode", modeHint: "Hold = hold to talk, release to finish. Toggle = press to start, press again to stop.",
+        recordBtn: "⌨ Record", recordingKeys: "Now press your shortcut keys together…",
+        wizTitle: "Get started — 3 steps",
+        wiz1: "1. Microphone test", wiz1Hint: "Speak for 2 seconds; we verify sound arrives", wizMic: "Mic test",
+        wiz2: "2. Download voice model", wiz2Hint: "Download once, then fully offline (60 MB)",
+        wiz3: "3. Test dictation", wiz3Hint: "Speak Bangla for 3 seconds and see the text", wizTest: "Run test",
+        wizDone: "✅ All ready! Hold the shortcut in any app and speak Bangla.",
+        micOkMsg: "✅ Microphone works", keepTalking: "<b>Listening…</b> keep talking",
     },
 };
 let info;
+let wizMicOk = false;
+let wizTestOk = false;
 const $ = (id) => document.getElementById(id);
 const t = () => STR[info.settings.ui_language === "en" ? "en" : "bn"];
 const mb = (n) => `${(n / 1048576).toFixed(0)} MB`;
@@ -68,7 +88,7 @@ function render() {
     $("tagline").textContent = x.tagline;
     $("langToggle").textContent = s.ui_language === "en" ? "বাংলা" : "English";
     $("themeToggle").textContent = s.theme === "light" ? "🌙" : "☀";
-    $("status").innerHTML = x.press(s.shortcut);
+    $("status").innerHTML = s.mode === "toggle" ? x.press(s.shortcut) : x.pressHold(s.shortcut);
     $("modelsTitle").textContent = x.models;
     $("modelsNote").textContent = x.modelsNote;
     $("settingsTitle").textContent = x.settings;
@@ -93,9 +113,31 @@ function render() {
         `Bolun v${info.version} · Md. Shohrab Hossain / <a href="https://infinisoftech.com">INFINISOFT TECHNOLOGY</a>` +
             ` · <a href="https://github.com/engsiam/bolun">github.com/engsiam/bolun</a> · MIT`;
     const anyModel = info.models.some((m) => m.downloaded);
-    $("firstRun").style.display = anyModel ? "none" : "block";
-    $("firstRunText").textContent = x.firstRun;
-    $("firstRunBtn").textContent = x.firstRunBtn;
+    const showWizard = !s.wizard_done;
+    $("wizard").style.display = showWizard ? "block" : "none";
+    $("wizardTitle").textContent = x.wizTitle;
+    $("wiz1").textContent = (wizMicOk ? "✅ " : "") + x.wiz1;
+    $("wiz1Hint").textContent = x.wiz1Hint;
+    $("wizMicBtn").textContent = x.wizMic;
+    $("wiz2").textContent = (anyModel ? "✅ " : "") + x.wiz2;
+    $("wiz2Hint").textContent = x.wiz2Hint;
+    $("firstRunBtn").textContent = anyModel ? x.downloaded : x.firstRunBtn;
+    $("firstRunBtn").disabled = anyModel;
+    $("wiz3").textContent = (wizTestOk ? "✅ " : "") + x.wiz3;
+    $("wiz3Hint").textContent = x.wiz3Hint;
+    $("wizTestBtn").textContent = x.wizTest;
+    $("wizTestBtn").disabled = !anyModel;
+    const wizComplete = wizMicOk && anyModel && wizTestOk;
+    $("wizardDone").style.display = wizComplete ? "block" : "none";
+    $("wizardDone").textContent = x.wizDone;
+    if (wizComplete && !s.wizard_done) {
+        s.wizard_done = true;
+        persist().then(() => setTimeout(render, 2500));
+    }
+    $("modeLabel").textContent = x.mode;
+    $("modeHint").textContent = x.modeHint;
+    $("mode").value = s.mode;
+    $("recordShortcutBtn").textContent = x.recordBtn;
     $("diagTitle").textContent = x.diag;
     $("testBtn").textContent = x.test;
     $("logsBtn").textContent = x.logs;
@@ -141,12 +183,37 @@ $("micBtn").addEventListener("click", () => invoke("toggle"));
 $("testBtn").addEventListener("click", () => invoke("test_dictation"));
 $("logsBtn").addEventListener("click", () => invoke("open_logs"));
 $("firstRunBtn").addEventListener("click", () => invoke("download_model", { modelId: "base-q5" }));
+$("wizMicBtn").addEventListener("click", () => invoke("mic_test"));
+$("wizTestBtn").addEventListener("click", () => invoke("test_dictation"));
+$("recordShortcutBtn").addEventListener("click", () => {
+    $("status").textContent = t().recordingKeys;
+    const onKey = (e) => {
+        e.preventDefault();
+        if (["Control", "Shift", "Alt", "Meta"].includes(e.key))
+            return;
+        const parts = [];
+        if (e.ctrlKey)
+            parts.push("Ctrl");
+        if (e.altKey)
+            parts.push("Alt");
+        if (e.shiftKey)
+            parts.push("Shift");
+        if (e.metaKey)
+            parts.push("Super");
+        parts.push(e.key.length === 1 ? e.key.toUpperCase() : e.key);
+        $("shortcut").value = parts.join("+");
+        window.removeEventListener("keydown", onKey, true);
+        $("status").innerHTML = `<b>${parts.join("+")}</b> — Save চাপুন`;
+    };
+    window.addEventListener("keydown", onKey, true);
+});
 $("saveBtn").addEventListener("click", async () => {
     info.settings.shortcut = $("shortcut").value;
     info.settings.language = $("language").value;
     info.settings.type_at_cursor = $("typeAtCursor").checked;
     info.settings.copy_to_clipboard = $("copyClipboard").checked;
     info.settings.voice_commands = $("voiceCommands").checked;
+    info.settings.mode = $("mode").value;
     try {
         await persist();
         $("status").innerHTML = `<b>${t().saved}</b>`;
@@ -175,10 +242,17 @@ listen("bolun://status", (e) => {
     const x = t();
     $("micBtn").classList.toggle("recording", state === "recording");
     if (state === "recording")
-        $("status").innerHTML = message === "no-sound" ? `<b>${x.noSound}</b>` : x.recording;
+        $("status").innerHTML = message === "no-sound" ? `<b>${x.noSound}</b>` : message === "keep-talking" ? x.keepTalking : x.recording;
     else if (state === "transcribing")
         $("status").innerHTML = x.transcribing;
     else if (state === "done") {
+        if (message === "mic-ok") {
+            wizMicOk = true;
+            $("status").innerHTML = x.micOkMsg;
+            render();
+            return;
+        }
+        wizTestOk = true;
         $("status").innerHTML = x.done;
         if (text) {
             const r = $("result");

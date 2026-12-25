@@ -25,10 +25,15 @@
     <div class="result" id="result"></div>
   </section>
 
-  <section class="card" id="firstRun" style="display:none;border:2px solid #f5a623">
-    <h2 id="firstRunTitle">প্রথমে ভয়েস মডেল download করুন</h2>
-    <p id="firstRunText"></p>
-    <button class="btn primary" id="firstRunBtn" style="font-size:16px;padding:10px 22px"></button>
+  <section class="card" id="wizard" style="display:none;border:2px solid #f5a623">
+    <h2 id="wizardTitle">শুরু করুন — ৩ ধাপ</h2>
+    <div class="row"><div class="grow"><b id="wiz1"></b><div class="small" id="wiz1Hint"></div></div>
+      <button class="btn primary" id="wizMicBtn"></button></div>
+    <div class="row"><div class="grow"><b id="wiz2"></b><div class="small" id="wiz2Hint"></div></div>
+      <button class="btn primary" id="firstRunBtn"></button></div>
+    <div class="row"><div class="grow"><b id="wiz3"></b><div class="small" id="wiz3Hint"></div></div>
+      <button class="btn primary" id="wizTestBtn"></button></div>
+    <p class="small" id="wizardDone" style="display:none"></p>
   </section>
 
   <section class="card">
@@ -41,7 +46,10 @@
   <section class="card">
     <h2 id="settingsTitle">সেটিংস</h2>
     <div class="row"><div class="grow"><b id="shortcutLabel"></b><div class="small" id="shortcutHint"></div></div>
-      <input type="text" id="shortcut" size="18" /></div>
+      <input type="text" id="shortcut" size="18" />
+      <button class="btn" id="recordShortcutBtn">⌨</button></div>
+    <div class="row"><div class="grow"><b id="modeLabel"></b><div class="small" id="modeHint"></div></div>
+      <select id="mode"><option value="hold">Hold</option><option value="toggle">Toggle</option></select></div>
     <div class="row"><div class="grow"><b id="languageLabel"></b></div>
       <select id="language"><option value="bn">বাংলা</option><option value="en">English</option><option value="auto">Auto</option></select></div>
     <div class="row"><div class="grow"><b id="typeLabel"></b><div class="small" id="typeHint"></div></div>

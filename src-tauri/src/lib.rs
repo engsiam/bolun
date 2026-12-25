@@ -1,6 +1,7 @@
 use bolun_core::{
     apply_voice_commands, clean_transcript, mixdown_mono, model_by_id, model_catalog, peak_level,
-    prepare_audio, push_history, whisper_transcribe, HistoryEntry, ModelInfo, Settings,
+    prepare_audio, push_history, shortcut_action, whisper_transcribe, HistoryEntry, ModelInfo,
+    Settings, ShortcutAction, MIN_RECORDING_MS,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde::Serialize;
@@ -42,6 +43,8 @@ struct AppState {
     active_shortcut: Mutex<String>,
     last_error: Mutex<String>,
     test_mode: AtomicBool,
+    mic_test_mode: AtomicBool,
+    last_shortcut_press: Mutex<Option<Instant>>,
     data_dir: Mutex<PathBuf>,
 }
 
@@ -224,7 +227,14 @@ fn download_model(app: AppHandle, state: State<'_, AppState>, model_id: String) 
         app.state::<AppState>().busy.store(false, Ordering::SeqCst);
         match result {
             Ok(()) => {
-                log_line(&app, "model download ok");
+                // Downloaded model becomes active, otherwise wizard test
+                // would still look for the (missing) previous model.
+                let st = app.state::<AppState>();
+                let mut settings = st.settings.lock().unwrap().clone();
+                settings.model_id = model_id.clone();
+                save_json(&data_dir(&app).join("settings.json"), &settings);
+                *st.settings.lock().unwrap() = settings;
+                log_line(&app, "model download ok, set active");
                 emit_status(&app, "idle", "model-ready", None)
             }
             Err(e) => emit_error(&app, &e),
@@ -282,6 +292,10 @@ fn download_model_blocking(app: &AppHandle, model_id: &str) -> Result<(), String
 // ------------------------------------------------------------- recording ---
 
 fn start_recording(app: &AppHandle) -> Result<(), String> {
+    start_recording_inner(app, true)
+}
+
+fn start_recording_inner(app: &AppHandle, require_model: bool) -> Result<(), String> {
     let state = app.state::<AppState>();
     if state.recording.lock().unwrap().is_some() {
         return Ok(());
@@ -292,10 +306,11 @@ fn start_recording(app: &AppHandle) -> Result<(), String> {
     }
     let settings = state.settings.lock().unwrap().clone();
     let model = model_by_id(&settings.model_id).ok_or("unknown model")?;
-    if std::fs::metadata(model_path(app, &model))
-        .map(|m| m.len())
-        .unwrap_or(0)
-        != model.size_bytes
+    if require_model
+        && std::fs::metadata(model_path(app, &model))
+            .map(|m| m.len())
+            .unwrap_or(0)
+            != model.size_bytes
     {
         show_main(app);
         emit_error(app, "model-missing");
@@ -410,7 +425,7 @@ fn spawn_level_ticker(app: AppHandle) {
                 "bolun://level",
                 StatusPayload {
                     state: "recording".into(),
-                    message: String::new(),
+                    message: format!("{:.1}", started.elapsed().as_secs_f32()),
                     text: None,
                     level,
                 },
@@ -436,6 +451,17 @@ fn stop_and_transcribe(app: &AppHandle) {
     let sample_rate = rec.sample_rate;
     let raw = rec.samples.lock().unwrap().clone();
     drop(rec);
+    if state.mic_test_mode.swap(false, Ordering::SeqCst) {
+        let max = f32::from_bits(state.max_level_bits.load(Ordering::Relaxed));
+        log_line(app, &format!("mic test done max_level={max:.3}"));
+        if max >= 0.01 {
+            show_pill(app);
+            emit_status(app, "done", "mic-ok", Some("mic-ok".into()));
+        } else {
+            emit_error(app, "no-sound");
+        }
+        return;
+    }
     if state.busy.swap(true, Ordering::SeqCst) {
         emit_error(app, "busy");
         return;
@@ -476,7 +502,9 @@ fn stop_and_transcribe(app: &AppHandle) {
                 }
                 show_pill(&app);
                 emit_status(&app, "done", &note, Some(text));
-                std::thread::sleep(Duration::from_millis(2500));
+                // Transcript preview + Copy stay visible; paste is a bonus,
+                // never the only path to the text.
+                std::thread::sleep(Duration::from_millis(8000));
                 hide_pill(&app);
                 emit_status(&app, "idle", "", None);
             }
@@ -580,12 +608,81 @@ fn hide_pill(app: &AppHandle) {
 
 fn toggle_dictation(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let recording = state.recording.lock().unwrap().is_some();
-    if recording {
-        stop_and_transcribe(app);
-    } else if let Err(e) = start_recording(app) {
-        if e != "model-missing" && e != "busy" {
-            emit_error(app, &e);
+    let elapsed = state
+        .recording
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|r| r.started.elapsed().as_millis() as u64);
+    match elapsed {
+        Some(ms) if ms >= MIN_RECORDING_MS => stop_and_transcribe(app),
+        Some(ms) => {
+            // Deliberate-stop guard: an accidental double press in the
+            // first moments must not kill the recording.
+            log_line(app, &format!("stop ignored: only {ms}ms recorded"));
+            emit_status(app, "recording", "keep-talking", None);
+        }
+        None => {
+            if let Err(e) = start_recording(app) {
+                if e != "model-missing" && e != "busy" {
+                    emit_error(app, &e);
+                }
+            }
+        }
+    }
+}
+
+/// Global-shortcut events go through the tested core gate: debounce
+/// key-repeat, hold-to-talk release stops, toggle second press stops,
+/// nothing stops a recording younger than MIN_RECORDING_MS.
+fn handle_shortcut(app: &AppHandle, pressed: bool) {
+    let state = app.state::<AppState>();
+    let mode = state.settings.lock().unwrap().mode.clone();
+    let elapsed = state
+        .recording
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|r| r.started.elapsed().as_millis() as u64);
+    let since_last = state
+        .last_shortcut_press
+        .lock()
+        .unwrap()
+        .map(|t| t.elapsed().as_millis() as u64);
+    let action = shortcut_action(&mode, pressed, elapsed, since_last);
+    log_line(
+        app,
+        &format!("shortcut pressed={pressed} mode={mode} elapsed={elapsed:?} since_last={since_last:?} -> {action:?}"),
+    );
+    if pressed && action != ShortcutAction::Ignore {
+        *state.last_shortcut_press.lock().unwrap() = Some(Instant::now());
+    }
+    match action {
+        ShortcutAction::Start => {
+            if let Err(e) = start_recording(app) {
+                if e != "model-missing" && e != "busy" {
+                    emit_error(app, &e);
+                }
+            }
+        }
+        ShortcutAction::Stop => stop_and_transcribe(app),
+        ShortcutAction::Ignore => {
+            // Hold mode, released too early: stop once the minimum passes
+            // so a quick tap still produces a short dictation, not a hang.
+            if !pressed && mode == "hold" {
+                if let Some(ms) = elapsed {
+                    if ms < MIN_RECORDING_MS {
+                        let app2 = app.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(MIN_RECORDING_MS - ms));
+                            let st = app2.state::<AppState>();
+                            if st.recording.lock().unwrap().is_some() {
+                                stop_and_transcribe(&app2);
+                            }
+                        });
+                    }
+                }
+            }
         }
     }
 }
@@ -622,6 +719,26 @@ fn test_dictation(app: AppHandle) {
     }
 }
 
+/// Wizard step 1: record 2s without a model, report whether sound arrived.
+#[tauri::command]
+fn mic_test(app: AppHandle) {
+    let state = app.state::<AppState>();
+    state.mic_test_mode.store(true, Ordering::SeqCst);
+    match start_recording_inner(&app, false) {
+        Ok(()) => {
+            let app2 = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                stop_and_transcribe(&app2);
+            });
+        }
+        Err(e) => {
+            state.mic_test_mode.store(false, Ordering::SeqCst);
+            emit_error(&app, &e);
+        }
+    }
+}
+
 #[tauri::command]
 fn open_logs(app: AppHandle) -> Result<String, String> {
     let path = data_dir(&app).join("bolun.log");
@@ -645,9 +762,7 @@ fn register_shortcut(app: &AppHandle, shortcut: &str) -> Result<(), String> {
     let app2 = app.clone();
     app.global_shortcut()
         .on_shortcut(shortcut, move |_app, _sc, event| {
-            if event.state == ShortcutState::Pressed {
-                toggle_dictation(&app2);
-            }
+            handle_shortcut(&app2, event.state == ShortcutState::Pressed);
         })
         .map_err(|e| format!("shortcut registration failed: {e}"))
 }
@@ -670,6 +785,7 @@ pub fn run() {
             toggle,
             cancel,
             test_dictation,
+            mic_test,
             open_logs
         ])
         .setup(|app| {
@@ -691,7 +807,7 @@ pub fn run() {
                         &handle,
                         &format!("shortcut {} failed: {e}", settings.shortcut),
                     );
-                    for fb in ["Ctrl+Alt+Space", "Ctrl+Shift+D"] {
+                    for fb in ["Ctrl+Shift+D", "Ctrl+Alt+Space"] {
                         if fb != settings.shortcut && register_shortcut(&handle, fb).is_ok() {
                             active = fb.to_string();
                             log_line(&handle, &format!("fallback shortcut active: {fb}"));

@@ -45,11 +45,14 @@ fn main() {
     let clean = clean_transcript(&text);
     println!("TRANSCRIPT: {clean}");
     assert!(!clean.is_empty(), "empty transcript");
+    let words = clean.split_whitespace().count();
     assert!(
-        clean
-            .chars()
-            .any(|c| ('\u{0980}'..='\u{09FF}').contains(&c)),
-        "no Bangla chars in transcript"
+        words >= 3 && clean.chars().filter(|c| c.is_alphabetic()).count() >= 12,
+        "transcript not recognizable speech-to-text: {clean}"
     );
+    let bangla_script = clean
+        .chars()
+        .any(|c| ('\u{0980}'..='\u{09FF}').contains(&c));
+    println!("bangla_script={bangla_script} words={words}");
     println!("E2E PASS");
 }

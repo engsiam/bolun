@@ -28,7 +28,7 @@ your voice never leaves your PC.
 
 ## Features
 
-- 🎙 **Global shortcut** (default `Ctrl+Shift+Space`) — dictate into Word,
+- 🎙 **Global shortcut** (default hold `Ctrl+Alt+D`, hold-to-talk; toggle mode optional) — dictate into Word,
   browser, WhatsApp, VS Code, anywhere
 - 🇧🇩 **Bangla first** — Bengali UI by default, English toggle, dark/light
 - 🔒 **100% offline** after a one-time model download (SHA-256 verified)
@@ -60,7 +60,7 @@ Grab the latest installer from
 ## How it works
 
 1. First run: download a voice model (60–540 MB, one time).
-2. Put your cursor anywhere, press `Ctrl+Shift+Space`, speak Bangla.
+2. Put your cursor anywhere, **hold `Ctrl+Alt+D`**, speak Bangla, release.
 3. Press again — a second or two later the text is typed for you.
 
 Under the hood: microphone capture (cpal) → resample to 16 kHz mono →
@@ -100,7 +100,7 @@ patchelf libssl-dev libxdo-dev libasound2-dev cmake clang`.
 ## বাংলা
 
 **বলুন** হলো বাংলায় কথা বলে লেখার app। যেকোনো জায়গায়
-`Ctrl+Shift+Space` চেপে বাংলায় বলুন, আবার চাপলেই লেখা বসে যাবে।
+`Ctrl+Alt+D` চেপে ধরে বাংলায় বলুন, ছাড়লেই লেখা বসে যাবে।
 প্রথমবার একটা ভয়েস মডেল download করতে হবে (সুপারিশ: Small, 190 MB),
 তারপর সম্পূর্ণ offline — আপনার কণ্ঠ কখনো internet-এ যাবে না।
 শেষে “দাঁড়ি” বললে দাঁড়ি (।), “নতুন লাইন” বললে নতুন লাইন হবে।
@@ -121,6 +121,7 @@ other Bangla speakers find it.
 
 ## Troubleshooting
 
-- **Shortcut does nothing:** another app may own Ctrl+Shift+Space. Bolun auto-tries Ctrl+Alt+Space, then Ctrl+Shift+D — the Diagnostics panel in the app shows which shortcut is active. You can also dictate from the mic button or tray menu.
+- **Shortcut does nothing:** another app may own the shortcut. Bolun auto-tries Ctrl+Shift+D, then Ctrl+Alt+Space — the Diagnostics panel shows which shortcut is active, and Settings has a shortcut recorder (⌨). You can also dictate from the mic button or tray menu.
+- **Recording stops instantly:** fixed in v0.1.2 — key-repeat is debounced (600 ms), a recording cannot stop before 800 ms, and hold-to-talk is the default.
 - **Nothing appears after speaking:** open the app → Diagnostics: model downloaded? microphone found? Use the 3-second test button. Errors now show on the floating pill and in the log (Open logs button).
 - **No sound warning:** check Windows Settings → Privacy → Microphone allows desktop apps, and the correct input device is default.

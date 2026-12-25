@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.2 — 25 Dec 2026
+
+- Fix recording closing instantly on shortcut press: 600 ms key-repeat debounce, 800 ms minimum recording, stop only on deliberate release/second press.
+- New default shortcut `Ctrl+Alt+D` (old `Ctrl+Shift+Space` auto-migrates — it collides with Windows IME switching); in-app shortcut recorder.
+- Hold-to-talk mode (default) + toggle mode option.
+- Pill: elapsed timer, live level, transcript preview with Copy button staying 8 s (paste is a bonus, never the only path); pill never auto-closes while recording.
+- First-run wizard: mic test → model download → test dictation, each step visibly verified.
+- Test gate: Playwright UI E2E (19 checks), core tests 13/13 incl. shortcut-gate, real-model audio E2E, `scripts/smoke.sh`; E2E runs in CI.
+
 ## 0.1.1 — 2026-12-25
 - Fix silent failure: shortcut registration failure is now visible with automatic fallback (Ctrl+Alt+Space / Ctrl+Shift+D) and a diagnostics panel showing shortcut/model/mic status.
 - Pill always shows state: no-model, busy, mic errors, no-sound warning, done preview, plain-language errors.

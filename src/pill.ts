@@ -3,10 +3,19 @@ import { listen } from "@tauri-apps/api/event";
 
 const dot = document.getElementById("dot")!;
 const label = document.getElementById("label")!;
+const timer = document.getElementById("timer")!;
+const copyBtn = document.getElementById("copyBtn") as HTMLButtonElement;
+const stopBtn = document.getElementById("stopBtn") as HTMLButtonElement;
 const bars = [...document.querySelectorAll<HTMLElement>("#bars i")];
+let lastText = "";
 
-document.getElementById("stopBtn")!.addEventListener("click", () => invoke("toggle"));
+stopBtn.addEventListener("click", () => invoke("toggle"));
 document.getElementById("cancelBtn")!.addEventListener("click", () => invoke("cancel"));
+copyBtn.addEventListener("click", async () => {
+  if (!lastText) return;
+  await invoke("copy_text", { text: lastText });
+  copyBtn.textContent = "✓ Copied";
+});
 
 listen<{ state: string; message: string; text: string | null }>("bolun://status", (e) => {
   const { state, message, text } = e.payload;
@@ -18,19 +27,42 @@ listen<{ state: string; message: string; text: string | null }>("bolun://status"
     "mic-error": "Microphone-এ সমস্যা হয়েছে",
     "busy": "একটু অপেক্ষা করুন, কাজ চলছে…",
     "no-sound": "শব্দ আসছে না — mic check করুন",
-    "clipboard-failed": "Clipboard-এ রাখা যায়নি",
-    "paste-failed": "Paste করা যায়নি — clipboard থেকে বসান",
+    "clipboard-failed": "Clipboard-এ রাখা যায়নি — Copy চাপুন",
+    "paste-failed": "Paste হয়নি — লেখা clipboard-এ আছে, Copy-ও করা যাবে",
     "shortcut-failed": "Shortcut কাজ করছে না — app খুলুন",
   };
-  if (state === "recording")
-    label.textContent = message === "no-sound" ? ERR["no-sound"] : "শুনছি… বলুন";
-  else if (state === "transcribing") label.textContent = "লেখা তৈরি হচ্ছে…";
-  else if (state === "done") label.textContent = text ? `✓ ${text}` : "✓ হয়ে গেছে";
-  else if (state === "error")
+  copyBtn.style.display = "none";
+  copyBtn.textContent = "Copy";
+  if (state === "recording") {
+    stopBtn.style.display = "";
+    label.textContent =
+      message === "no-sound" ? ERR["no-sound"] :
+      message === "keep-talking" ? "শুনছি… বলতে থাকুন" : "🎙 শুনছি… বলুন";
+  } else if (state === "transcribing") {
+    timer.textContent = "";
+    label.textContent = "লেখা তৈরি হচ্ছে…";
+  } else if (state === "done") {
+    timer.textContent = "";
+    stopBtn.style.display = "none";
+    if (message === "mic-ok") {
+      label.textContent = "✓ Microphone ঠিক আছে, শব্দ আসছে";
+    } else {
+      lastText = text ?? "";
+      label.textContent = text ? `✓ ${text}` : "✓ হয়ে গেছে";
+      if (lastText) copyBtn.style.display = "";
+    }
+  } else if (state === "error") {
+    timer.textContent = "";
     label.textContent = ERR[message] ?? `সমস্যা: ${message}`;
+  } else if (state === "idle") {
+    timer.textContent = "";
+    stopBtn.style.display = "";
+  }
 });
 
-listen<{ level: number }>("bolun://level", (e) => {
+listen<{ level: number; message: string }>("bolun://level", (e) => {
+  const secs = parseFloat(e.payload.message);
+  if (!Number.isNaN(secs)) timer.textContent = `${secs.toFixed(1)}s`;
   bars.forEach((bar, i) => {
     const wave = Math.sin(Date.now() / 130 + i * 0.9) * 0.35 + 0.65;
     bar.style.height = `${5 + Math.min(1, e.payload.level * 1.6) * 24 * wave}px`;
