@@ -189,14 +189,14 @@ fn preload_engine(app: &AppHandle) {
         if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) != model.size_bytes {
             return;
         }
-        let mut guard = state.engine.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.as_ref().map(|e| &e.model_path) == Some(&path) {
+        let mut engine_guard = state.engine.lock().unwrap_or_else(|e| e.into_inner());
+        if engine_guard.as_ref().map(|e| &e.model_path) == Some(&path) {
             return;
         }
         let t = Instant::now();
         match guard(&app, "model-preload", || WhisperEngine::load(&path)) {
             Some(Ok(e)) => {
-                *guard = Some(e);
+                *engine_guard = Some(e);
                 log_line(
                     &app,
                     &format!("model preloaded in {}ms", t.elapsed().as_millis()),
