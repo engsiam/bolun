@@ -30,6 +30,8 @@ listen<{ state: string; message: string; text: string | null }>("bolun://status"
     "clipboard-failed": "Clipboard-এ রাখা যায়নি — Copy চাপুন",
     "paste-failed": "Paste হয়নি — লেখা clipboard-এ আছে, Copy-ও করা যাবে",
     "shortcut-failed": "Shortcut কাজ করছে না — app খুলুন",
+    "internal-error": "একটা সমস্যা হয়েছে, app বন্ধ হয়নি — আবার বলুন",
+    "max-length": "সর্বোচ্চ সময় হয়ে গেছে — লেখা তৈরি হচ্ছে",
   };
   copyBtn.style.display = "none";
   copyBtn.textContent = "Copy";
@@ -37,10 +39,12 @@ listen<{ state: string; message: string; text: string | null }>("bolun://status"
     stopBtn.style.display = "";
     label.textContent =
       message === "no-sound" ? ERR["no-sound"] :
-      message === "keep-talking" ? "শুনছি… বলতে থাকুন" : "🎙 শুনছি… বলুন";
+      message === "keep-talking" ? "শুনছি… বলতে থাকুন" : message === "max-length" ? ERR["max-length"] : "🎙 শুনছি… বলুন";
   } else if (state === "transcribing") {
     timer.textContent = "";
-    label.textContent = "লেখা তৈরি হচ্ছে…";
+    label.textContent = message.startsWith("queued:")
+      ? `লেখা তৈরি হচ্ছে… (${message.slice(7)}টা বাকি)`
+      : "লেখা তৈরি হচ্ছে…";
   } else if (state === "done") {
     timer.textContent = "";
     stopBtn.style.display = "none";

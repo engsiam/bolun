@@ -26,7 +26,8 @@
         "transparent": true,
         "url": "pill.html",
         "visible": false,
-        "width": 460
+        "width": 460,
+        "focusable": false
       }
     ]
   },
@@ -66,5 +67,5 @@
   },
   "identifier": "com.infinisoftech.bolun",
   "productName": "Bolun",
-  "version": "0.1.3"
+  "version": "0.1.4"
 }

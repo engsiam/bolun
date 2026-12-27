@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.4 — 27 Dec 2026
+- **Never dies silently:** panics in transcription/paste/download/shortcut handling are caught, logged and shown on the pill; poison-proof locks; last-resort panic log. A failed job can no longer leave the app stuck on "busy".
+- **Dictation queue:** recording is always allowed — rapid back-to-back dictations queue and transcribe in order instead of being rejected while the previous one processes.
+- **Pill cannot steal focus:** non-focusable window (WS_EX_NOACTIVATE), paste releases held Ctrl/Alt first (Ctrl+Alt+V is not paste), transcript always lands in history + clipboard + pill Copy even if paste fails.
+- **Long dictations:** audio over ~25 s is transcribed in chunks split at quiet points (Whisper's 30 s window no longer garbles the tail); 5-minute auto-stop cap.
+- **Mic unplug mid-recording** finalizes what was captured instead of hanging; audio-thread errors never touch UI.
+- **Model download** resumes interrupted downloads (Range), has timeouts, Windows-safe replace; settings/history saved atomically with .bak recovery.
+- Test gate expanded: core 15/15, Playwright rapid-20/long/error/queued states, real-model Bangla audio E2E, smoke.
+
 ## v0.1.3 — 25 Dec 2026
 - **Bangla script at last:** default model is now a Bangla fine-tune of Whisper small (bangla-speech-processing/BanglaASR, MIT; GGML by bhaskaro) that writes বাংলা হরফ instead of romanizing ("Hello, Kota Shunchi" → বাংলা). Existing Bangla installs migrate automatically; wizard downloads it (190 MB, SHA-256 verified).
 - **Much faster:** model context stays loaded in RAM (preloaded at startup/after download) instead of reloading from disk every dictation; greedy temperature-0 decode, no timestamps, single segment, encoder context sized to the audio. Measured on 5.2 s Bangla speech (1.5 vCPU container): stock small 23–33 s garbage vs Bangla model 4.6–7.5 s exact transcript — a normal PC is far faster than this container.

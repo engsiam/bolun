@@ -147,6 +147,29 @@ await pill.waitForFunction(() =>
   window.__calls.some(([c, a]) => c === "copy_text" && a.text === "আমার লেখা"));
 check("pill Copy copies transcript", true);
 
+console.log("Hardening: rapid dictations, long recording, error states:");
+let rapidOk = 0;
+for (let i = 0; i < 20; i++) {
+  await pill.evaluate((i) => {
+    window.__emit("bolun://status", { state: "recording", message: "", text: null, level: 0 });
+    window.__emit("bolun://level", { state: "recording", message: "60.0", text: null, level: 0.5 });
+    window.__emit("bolun://status", { state: "transcribing", message: i % 3 ? "" : "queued:2", text: null, level: 0 });
+    window.__emit("bolun://status", { state: "done", message: "", text: `লেখা ${i}`, level: 0 });
+  }, i);
+  const label = await pill.textContent("#label");
+  if (label.includes(`লেখা ${i}`)) rapidOk++;
+}
+check("20 rapid dictations all preview", rapidOk === 20);
+await pill.evaluate(() => window.__emit("bolun://status", { state: "recording", message: "", text: null, level: 0 }));
+await pill.evaluate(() => window.__emit("bolun://level", { state: "recording", message: "61.5", text: null, level: 0.5 }));
+check("long recording timer 61.5s", (await pill.textContent("#timer")).includes("61.5s"));
+for (const [code, needle] of [["internal-error","বন্ধ হয়নি"],["mic-error","Microphone"],["no-speech","শোনা যায়নি"],["paste-failed","clipboard"]]) {
+  await pill.evaluate((code) => window.__emit("bolun://status", { state: "error", message: code, text: null, level: 0 }), code);
+  check(`error state ${code} visible`, (await pill.textContent("#label")).includes(needle));
+}
+await pill.evaluate(() => window.__emit("bolun://status", { state: "transcribing", message: "queued:3", text: null, level: 0 }));
+check("queued count visible", (await pill.textContent("#label")).includes("3টা বাকি"));
+
 await browser.close();
 server.close();
 console.log(`\nE2E: ${passed} passed, ${failed} failed`);

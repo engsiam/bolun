@@ -1,14 +1,17 @@
 use bolun_core::{
     apply_voice_commands, clean_transcript, mixdown_mono, model_by_id, model_catalog, peak_level,
     prepare_audio, push_history, shortcut_action, HistoryEntry, ModelInfo, Settings,
-    ShortcutAction, WhisperEngine, MIN_RECORDING_MS,
+    ShortcutAction, WhisperEngine, MAX_RECORDING_SECS, MIN_RECORDING_MS,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Condvar;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem};
@@ -31,12 +34,36 @@ struct Recording {
 // cpal streams are internally thread-safe handles on Windows/macOS/Linux.
 unsafe impl Send for Recording {}
 
+/// 5 minutes at 48 kHz mono — beyond this the callback drops audio and
+/// the ticker auto-stops; memory stays bounded whatever happens.
+const MAX_SAMPLES: usize = 48_000 * MAX_RECORDING_SECS as usize;
+
+struct Job {
+    raw: Vec<f32>,
+    sample_rate: u32,
+    duration: f32,
+    test: bool,
+}
+
 #[derive(Default)]
 struct AppState {
     settings: Mutex<Settings>,
     history: Mutex<Vec<HistoryEntry>>,
     recording: Mutex<Option<Recording>>,
-    busy: AtomicBool, // transcribing / downloading
+    /// Model download in progress (separate from transcription: v0.1.3
+    /// shared one `busy` flag, so a stuck/failed job blocked everything
+    /// and dictations during transcription were rejected as "busy").
+    downloading: AtomicBool,
+    /// Dictations waiting for transcription. Recording is always allowed;
+    /// jobs are transcribed one by one by a single worker thread.
+    queue: Mutex<VecDeque<Job>>,
+    queue_cv: Condvar,
+    worker_started: AtomicBool,
+    /// Bumped on every pill show; stale auto-hide timers check it so an
+    /// old timer can never hide a newer recording/done pill.
+    pill_gen: AtomicU64,
+    /// Set by the cpal error callback (audio thread must not touch UI).
+    mic_error: AtomicBool,
     level_bits: AtomicU32,
     max_level_bits: AtomicU32,
     shortcut_ok: AtomicBool,
@@ -71,6 +98,8 @@ fn emit_status(app: &AppHandle, state: &str, message: &str, text: Option<String>
     );
 }
 
+static LOG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 fn log_line(app: &AppHandle, msg: &str) {
     let dir = data_dir(app);
     let _ = std::fs::create_dir_all(&dir);
@@ -91,18 +120,42 @@ fn log_line(app: &AppHandle, msg: &str) {
 /// and shown on the pill (never silent, even if main window is in tray).
 fn emit_error(app: &AppHandle, code: &str) {
     log_line(app, &format!("ERROR {code}"));
-    *app.state::<AppState>().last_error.lock().unwrap() = code.to_string();
-    show_pill(app);
+    *app.state::<AppState>()
+        .last_error
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = code.to_string();
+    let gen = show_pill(app);
     emit_status(app, "error", code, None);
     let app2 = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(4000));
         let st = app2.state::<AppState>();
-        if st.recording.lock().unwrap().is_none() && !st.busy.load(Ordering::SeqCst) {
+        if st.pill_gen.load(Ordering::SeqCst) == gen
+            && st
+                .recording
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+        {
             hide_pill(&app2);
             emit_status(&app2, "idle", "", None);
         }
     });
+}
+
+/// Run a closure that must never take the app down. A panic in whisper,
+/// enigo or cpal glue is caught, logged and shown on the pill — the app
+/// stays alive in the tray (v0.1.3: a panicking transcribe thread left
+/// `busy` set forever and the app looked dead).
+fn guard<T>(app: &AppHandle, what: &str, f: impl FnOnce() -> T) -> Option<T> {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            log_line(app, &format!("PANIC caught in {what}"));
+            emit_error(app, "internal-error");
+            None
+        }
+    }
 }
 
 fn data_dir(app: &AppHandle) -> PathBuf {
@@ -124,7 +177,11 @@ fn preload_engine(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
-        let settings = state.settings.lock().unwrap().clone();
+        let settings = state
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let Some(model) = model_by_id(&settings.model_id) else {
             return;
         };
@@ -132,29 +189,36 @@ fn preload_engine(app: &AppHandle) {
         if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) != model.size_bytes {
             return;
         }
-        let mut guard = state.engine.lock().unwrap();
+        let mut guard = state.engine.lock().unwrap_or_else(|e| e.into_inner());
         if guard.as_ref().map(|e| &e.model_path) == Some(&path) {
             return;
         }
         let t = Instant::now();
-        match WhisperEngine::load(&path) {
-            Ok(e) => {
+        match guard(&app, "model-preload", || WhisperEngine::load(&path)) {
+            Some(Ok(e)) => {
                 *guard = Some(e);
                 log_line(
                     &app,
                     &format!("model preloaded in {}ms", t.elapsed().as_millis()),
                 );
             }
-            Err(e) => log_line(&app, &format!("model preload failed: {e}")),
+            Some(Err(e)) => log_line(&app, &format!("model preload failed: {e}")),
+            None => {}
         }
     });
 }
 
 fn load_json<T: serde::de::DeserializeOwned + Default>(path: &PathBuf) -> T {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    // Corrupt main file (crash mid-write in old versions) falls back to
+    // the .bak copy instead of silently resetting everything.
+    for candidate in [path.clone(), path.with_extension("json.bak")] {
+        if let Ok(s) = std::fs::read_to_string(&candidate) {
+            if let Ok(v) = serde_json::from_str(&s) {
+                return v;
+            }
+        }
+    }
+    T::default()
 }
 
 fn save_json<T: Serialize>(path: &PathBuf, value: &T) {
@@ -162,7 +226,17 @@ fn save_json<T: Serialize>(path: &PathBuf, value: &T) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(s) = serde_json::to_string_pretty(value) {
-        let _ = std::fs::write(path, s);
+        // Atomic: write temp, keep previous as .bak, rename over.
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &s).is_ok() {
+            let _ = std::fs::copy(path, path.with_extension("json.bak"));
+            if std::fs::rename(&tmp, path).is_err() {
+                // Windows rename cannot replace an existing file in some
+                // cases; fall back to direct write.
+                let _ = std::fs::write(path, &s);
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
     }
 }
 
@@ -206,14 +280,30 @@ fn get_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
         .default_input_device()
         .and_then(|d| d.name().ok());
     AppInfo {
-        settings: state.settings.lock().unwrap().clone(),
+        settings: state
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
         models,
-        history: state.history.lock().unwrap().clone(),
+        history: state
+            .history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
         version: env!("CARGO_PKG_VERSION").into(),
         mic_name,
         shortcut_ok: state.shortcut_ok.load(Ordering::SeqCst),
-        active_shortcut: state.active_shortcut.lock().unwrap().clone(),
-        last_error: state.last_error.lock().unwrap().clone(),
+        active_shortcut: state
+            .active_shortcut
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+        last_error: state
+            .last_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
     }
 }
 
@@ -224,20 +314,36 @@ fn save_settings(
     settings: Settings,
 ) -> Result<Settings, String> {
     let settings = settings.sanitized();
-    let old_shortcut = state.settings.lock().unwrap().shortcut.clone();
+    let old_shortcut = state
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .shortcut
+        .clone();
     if old_shortcut != settings.shortcut {
         let gs = app.global_shortcut();
         let _ = gs.unregister(old_shortcut.as_str());
-        register_shortcut(&app, &settings.shortcut)?;
+        if let Err(e) = register_shortcut(&app, &settings.shortcut) {
+            // Restore the working shortcut; never leave none registered.
+            let _ = register_shortcut(&app, &old_shortcut);
+            return Err(e);
+        }
+        let st = app.state::<AppState>();
+        st.shortcut_ok.store(true, Ordering::SeqCst);
+        *st.active_shortcut.lock().unwrap_or_else(|e| e.into_inner()) = settings.shortcut.clone();
     }
     save_json(&data_dir(&app).join("settings.json"), &settings);
-    *state.settings.lock().unwrap() = settings.clone();
+    *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = settings.clone();
     Ok(settings)
 }
 
 #[tauri::command]
 fn clear_history(app: AppHandle, state: State<'_, AppState>) {
-    state.history.lock().unwrap().clear();
+    state
+        .history
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     save_json(
         &data_dir(&app).join("history.json"),
         &Vec::<HistoryEntry>::new(),
@@ -252,22 +358,31 @@ fn copy_text(text: String) -> Result<(), String> {
 
 #[tauri::command]
 fn download_model(app: AppHandle, state: State<'_, AppState>, model_id: String) {
-    if state.busy.swap(true, Ordering::SeqCst) {
+    if state.downloading.swap(true, Ordering::SeqCst) {
         emit_error(&app, "busy");
         return;
     }
     std::thread::spawn(move || {
-        let result = download_model_blocking(&app, &model_id);
-        app.state::<AppState>().busy.store(false, Ordering::SeqCst);
+        let result = guard(&app, "download", || {
+            download_model_blocking(&app, &model_id)
+        })
+        .unwrap_or_else(|| Err("internal-error".into()));
+        app.state::<AppState>()
+            .downloading
+            .store(false, Ordering::SeqCst);
         match result {
             Ok(()) => {
                 // Downloaded model becomes active, otherwise wizard test
                 // would still look for the (missing) previous model.
                 let st = app.state::<AppState>();
-                let mut settings = st.settings.lock().unwrap().clone();
+                let mut settings = st
+                    .settings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 settings.model_id = model_id.clone();
                 save_json(&data_dir(&app).join("settings.json"), &settings);
-                *st.settings.lock().unwrap() = settings;
+                *st.settings.lock().unwrap_or_else(|e| e.into_inner()) = settings;
                 log_line(&app, "model download ok, set active");
                 preload_engine(&app);
                 emit_status(&app, "idle", "model-ready", None)
@@ -286,14 +401,44 @@ fn download_model_blocking(app: &AppHandle, model_id: &str) -> Result<(), String
         return Ok(());
     }
     let tmp = dest.with_extension("part");
-    let resp = ureq::get(&model.url)
-        .call()
-        .map_err(|e| format!("download failed: {e}"))?;
+    // Resume an interrupted download when the server allows it; the
+    // final SHA-256 check still guarantees integrity either way.
+    let existing = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(60))
+        .build();
+    let mut req = agent.get(&model.url);
+    if existing > 0 && existing < model.size_bytes {
+        req = req.set("Range", &format!("bytes={existing}-"));
+    }
+    let resp = req.call().map_err(|e| format!("download failed: {e}"))?;
+    let resumed = existing > 0 && resp.status() == 206;
     let mut reader = resp.into_reader();
-    let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 128 * 1024];
     let mut done: u64 = 0;
+    let mut file = if resumed {
+        // Hash the already-downloaded prefix so the digest covers all.
+        let mut prefix = std::fs::File::open(&tmp).map_err(|e| e.to_string())?;
+        let mut pbuf = [0u8; 128 * 1024];
+        loop {
+            let n = prefix.read(&mut pbuf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&pbuf[..n]);
+            done += n as u64;
+        }
+        drop(prefix);
+        log_line(app, &format!("resuming model download at {done} bytes"));
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?
+    } else {
+        std::fs::File::create(&tmp).map_err(|e| e.to_string())?
+    };
+    let mut buf = [0u8; 128 * 1024];
     let mut last_emit = Instant::now();
     loop {
         let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
@@ -320,6 +465,7 @@ fn download_model_blocking(app: &AppHandle, model_id: &str) -> Result<(), String
         let _ = std::fs::remove_file(&tmp);
         return Err("checksum mismatch — download corrupted, please retry".into());
     }
+    let _ = std::fs::remove_file(&dest); // Windows rename won't replace
     std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -332,14 +478,22 @@ fn start_recording(app: &AppHandle) -> Result<(), String> {
 
 fn start_recording_inner(app: &AppHandle, require_model: bool) -> Result<(), String> {
     let state = app.state::<AppState>();
-    if state.recording.lock().unwrap().is_some() {
+    if state
+        .recording
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
+    {
         return Ok(());
     }
-    if state.busy.load(Ordering::SeqCst) {
-        emit_error(app, "busy");
-        return Err("busy".into());
-    }
-    let settings = state.settings.lock().unwrap().clone();
+    // Recording is always allowed, even while a previous dictation is
+    // still transcribing — finished recordings queue up (v0.1.3 rejected
+    // them as "busy" and the words were lost).
+    let settings = state
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let model = model_by_id(&settings.model_id).ok_or("unknown model")?;
     if require_model
         && std::fs::metadata(model_path(app, &model))
@@ -363,10 +517,16 @@ fn start_recording_inner(app: &AppHandle, require_model: bool) -> Result<(), Str
     let app2 = app.clone();
     let app3 = app.clone();
     let app4 = app.clone();
+    // Audio-thread error callback (mic unplugged / format change): only
+    // set a flag + log. The level ticker notices and finalizes cleanly —
+    // touching UI/windows from the audio thread can deadlock or crash.
+    state.mic_error.store(false, Ordering::SeqCst);
     let mk_err = |a: AppHandle| {
         move |e| {
             log_line(&a, &format!("mic stream error: {e}"));
-            emit_error(&a, "mic-error");
+            a.state::<AppState>()
+                .mic_error
+                .store(true, Ordering::SeqCst);
         }
     };
     let stream = match config.sample_format() {
@@ -375,7 +535,11 @@ fn start_recording_inner(app: &AppHandle, require_model: bool) -> Result<(), Str
             move |data: &[f32], _| {
                 let mono = mixdown_mono(data, channels);
                 push_level(&app2, peak_level(&mono));
-                sink.lock().unwrap().extend_from_slice(&mono);
+                if let Ok(mut guard) = sink.try_lock() {
+                    if guard.len() < MAX_SAMPLES {
+                        guard.extend_from_slice(&mono);
+                    }
+                }
             },
             mk_err(app.clone()),
             None,
@@ -386,7 +550,11 @@ fn start_recording_inner(app: &AppHandle, require_model: bool) -> Result<(), Str
                 let floats: Vec<f32> = data.iter().map(|s| *s as f32 / i16::MAX as f32).collect();
                 let mono = mixdown_mono(&floats, channels);
                 push_level(&app3, peak_level(&mono));
-                sink.lock().unwrap().extend_from_slice(&mono);
+                if let Ok(mut guard) = sink.try_lock() {
+                    if guard.len() < MAX_SAMPLES {
+                        guard.extend_from_slice(&mono);
+                    }
+                }
             },
             mk_err(app.clone()),
             None,
@@ -400,7 +568,11 @@ fn start_recording_inner(app: &AppHandle, require_model: bool) -> Result<(), Str
                     .collect();
                 let mono = mixdown_mono(&floats, channels);
                 push_level(&app4, peak_level(&mono));
-                sink.lock().unwrap().extend_from_slice(&mono);
+                if let Ok(mut guard) = sink.try_lock() {
+                    if guard.len() < MAX_SAMPLES {
+                        guard.extend_from_slice(&mono);
+                    }
+                }
             },
             mk_err(app.clone()),
             None,
@@ -415,7 +587,7 @@ fn start_recording_inner(app: &AppHandle, require_model: bool) -> Result<(), Str
         app,
         &format!("recording started rate={sample_rate} ch={channels}"),
     );
-    *state.recording.lock().unwrap() = Some(Recording {
+    *state.recording.lock().unwrap_or_else(|e| e.into_inner()) = Some(Recording {
         samples,
         sample_rate,
         started: Instant::now(),
@@ -442,7 +614,25 @@ fn spawn_level_ticker(app: AppHandle) {
         let mut warned = false;
         loop {
             let state = app.state::<AppState>();
-            if state.recording.lock().unwrap().is_none() {
+            if state
+                .recording
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+            {
+                break;
+            }
+            if state.mic_error.swap(false, Ordering::SeqCst) {
+                // Mic unplugged / device died mid-recording: keep whatever
+                // was captured and transcribe it, or cancel if nothing.
+                log_line(&app, "mic error during recording - finalizing");
+                stop_and_transcribe(&app);
+                break;
+            }
+            if started.elapsed() > Duration::from_secs(MAX_RECORDING_SECS) {
+                log_line(&app, "max recording length reached - auto stop");
+                emit_status(&app, "recording", "max-length", None);
+                stop_and_transcribe(&app);
                 break;
             }
             let level = f32::from_bits(state.level_bits.load(Ordering::Relaxed));
@@ -472,19 +662,28 @@ fn spawn_level_ticker(app: AppHandle) {
 
 fn cancel_recording(app: &AppHandle) {
     let state = app.state::<AppState>();
-    *state.recording.lock().unwrap() = None;
+    *state.recording.lock().unwrap_or_else(|e| e.into_inner()) = None;
     hide_pill(app);
     emit_status(app, "idle", "", None);
 }
 
 fn stop_and_transcribe(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let Some(rec) = state.recording.lock().unwrap().take() else {
+    let Some(rec) = state
+        .recording
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    else {
         return;
     };
     let duration = rec.started.elapsed().as_secs_f32();
     let sample_rate = rec.sample_rate;
-    let raw = rec.samples.lock().unwrap().clone();
+    let raw = rec
+        .samples
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     drop(rec);
     if state.mic_test_mode.swap(false, Ordering::SeqCst) {
         let max = f32::from_bits(state.max_level_bits.load(Ordering::Relaxed));
@@ -497,62 +696,117 @@ fn stop_and_transcribe(app: &AppHandle) {
         }
         return;
     }
-    if state.busy.swap(true, Ordering::SeqCst) {
-        emit_error(app, "busy");
-        return;
-    }
+    let test = state.test_mode.swap(false, Ordering::SeqCst);
     log_line(
         app,
         &format!(
-            "stop: {:.1}s raw_samples={} rate={sample_rate}",
+            "stop: {:.1}s raw_samples={} rate={sample_rate} queued",
             duration,
             raw.len()
         ),
     );
-    emit_status(app, "transcribing", "", None);
+    // Queue instead of rejecting: rapid back-to-back dictations all get
+    // transcribed, in order, by one worker. Words are never dropped
+    // because a previous dictation was still processing.
+    {
+        let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.push_back(Job {
+            raw,
+            sample_rate,
+            duration,
+            test,
+        });
+        let waiting = q.len();
+        if waiting > 1 {
+            emit_status(app, "transcribing", &format!("queued:{waiting}"), None);
+        } else {
+            emit_status(app, "transcribing", "", None);
+        }
+    }
+    state.queue_cv.notify_one();
+    ensure_worker(app);
+}
+
+fn ensure_worker(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.worker_started.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let app = app.clone();
-    std::thread::spawn(move || {
-        let result = transcribe(&app, &raw, sample_rate, duration);
-        let st = app.state::<AppState>();
-        st.busy.store(false, Ordering::SeqCst);
-        match result {
-            Ok(text) if !text.is_empty() => {
-                log_line(&app, &format!("transcribed {} chars", text.chars().count()));
-                let settings = st.settings.lock().unwrap().clone();
-                let test = st.test_mode.swap(false, Ordering::SeqCst);
-                let mut note = String::new();
-                if !test && (settings.copy_to_clipboard || settings.type_at_cursor) {
-                    if let Err(e) = copy_text(text.clone()) {
-                        log_line(&app, &format!("clipboard failed: {e}"));
-                        note = "clipboard-failed".into();
-                    }
+    std::thread::spawn(move || loop {
+        let job = {
+            let st = app.state::<AppState>();
+            let mut q = st.queue.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(job) = q.pop_front() {
+                    break job;
                 }
-                if !test && settings.type_at_cursor && note.is_empty() {
-                    hide_pill(&app);
-                    std::thread::sleep(Duration::from_millis(180));
-                    if let Err(e) = paste_at_cursor() {
-                        log_line(&app, &format!("paste failed: {e}"));
+                q = st.queue_cv.wait(q).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        // A panic in one job must not kill the worker or the app.
+        let app2 = app.clone();
+        let _ = guard(&app, "transcribe-job", move || process_job(&app2, job));
+    });
+}
+
+fn process_job(app: &AppHandle, job: Job) {
+    let st = app.state::<AppState>();
+    let result = transcribe(app, &job.raw, job.sample_rate, job.duration);
+    match result {
+        Ok(text) if !text.is_empty() => {
+            log_line(app, &format!("transcribed {} chars", text.chars().count()));
+            let settings = st
+                .settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let mut note = String::new();
+            // Clipboard first, always: even if paste fails, the text is
+            // in history + clipboard and on the pill with a Copy button.
+            if !job.test && (settings.copy_to_clipboard || settings.type_at_cursor) {
+                if let Err(e) = copy_text(text.clone()) {
+                    log_line(app, &format!("clipboard failed: {e}"));
+                    note = "clipboard-failed".into();
+                }
+            }
+            if !job.test && settings.type_at_cursor && note.is_empty() {
+                // Pill is non-focusable, but hide it and give the target
+                // app a moment to be the unambiguous focus owner.
+                hide_pill(app);
+                std::thread::sleep(Duration::from_millis(250));
+                match guard(app, "paste", paste_at_cursor) {
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => {
+                        log_line(app, &format!("paste failed: {e}"));
                         note = "paste-failed".into();
                     }
+                    None => note = "paste-failed".into(),
                 }
-                show_pill(&app);
-                emit_status(&app, "done", &note, Some(text));
-                // Transcript preview + Copy stay visible; paste is a bonus,
-                // never the only path to the text.
+            }
+            let gen = show_pill(app);
+            emit_status(app, "done", &note, Some(text));
+            // Preview stays 8 s unless a newer dictation takes the pill.
+            // Separate thread: never block the transcription queue.
+            let app2 = app.clone();
+            std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(8000));
-                hide_pill(&app);
-                emit_status(&app, "idle", "", None);
-            }
-            Ok(_) => {
-                st.test_mode.store(false, Ordering::SeqCst);
-                emit_error(&app, "no-speech");
-            }
-            Err(e) => {
-                st.test_mode.store(false, Ordering::SeqCst);
-                emit_error(&app, &e);
-            }
+                let st = app2.state::<AppState>();
+                if st.pill_gen.load(Ordering::SeqCst) == gen
+                    && st
+                        .recording
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_none()
+                {
+                    hide_pill(&app2);
+                    emit_status(&app2, "idle", "", None);
+                }
+            });
         }
-    });
+        Ok(_) => emit_error(app, "no-speech"),
+        Err(e) => emit_error(app, &e),
+    }
 }
 
 fn transcribe(
@@ -562,7 +816,11 @@ fn transcribe(
     duration: f32,
 ) -> Result<String, String> {
     let state = app.state::<AppState>();
-    let settings = state.settings.lock().unwrap().clone();
+    let settings = state
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let model = model_by_id(&settings.model_id).ok_or("unknown model")?;
     let path = model_path(app, &model);
     let trimmed = prepare_audio(raw, sample_rate);
@@ -575,7 +833,7 @@ fn transcribe(
     }
     let t = Instant::now();
     let text = {
-        let mut guard = state.engine.lock().unwrap();
+        let mut guard = state.engine.lock().unwrap_or_else(|e| e.into_inner());
         if guard.as_ref().map(|e| &e.model_path) != Some(&path) {
             *guard = Some(WhisperEngine::load(&path)?);
             log_line(
@@ -583,10 +841,11 @@ fn transcribe(
                 &format!("model loaded (cold) in {}ms", t.elapsed().as_millis()),
             );
         }
-        guard
-            .as_ref()
-            .unwrap()
-            .transcribe(&trimmed, &settings.language, model.bangla_finetune)?
+        guard.as_ref().ok_or("model not loaded")?.transcribe(
+            &trimmed,
+            &settings.language,
+            model.bangla_finetune,
+        )?
     };
     log_line(
         app,
@@ -607,7 +866,7 @@ fn transcribe(
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
         };
-        let mut history = state.history.lock().unwrap();
+        let mut history = state.history.lock().unwrap_or_else(|e| e.into_inner());
         push_history(&mut history, entry);
         save_json(&data_dir(app).join("history.json"), &*history);
     }
@@ -617,6 +876,13 @@ fn transcribe(
 fn paste_at_cursor() -> Result<(), String> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings as EnigoSettings};
     let mut enigo = Enigo::new(&EnigoSettings::default()).map_err(|e| e.to_string())?;
+    // The user may still be holding Ctrl+Alt from the dictation shortcut;
+    // Ctrl+Alt+V in the target app is NOT paste (it can trigger app
+    // shortcuts / close things). Release modifiers before pasting.
+    for k in [Key::Alt, Key::Shift, Key::Meta] {
+        let _ = enigo.key(k, Direction::Release);
+    }
+    std::thread::sleep(Duration::from_millis(60));
     #[cfg(target_os = "macos")]
     let modifier = Key::Meta;
     #[cfg(not(target_os = "macos"))]
@@ -638,7 +904,12 @@ fn show_main(app: &AppHandle) {
     }
 }
 
-fn show_pill(app: &AppHandle) {
+fn show_pill(app: &AppHandle) -> u64 {
+    let gen = app
+        .state::<AppState>()
+        .pill_gen
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
     if let Some(w) = app.get_webview_window("pill") {
         // Bottom-centre of the primary monitor.
         if let Ok(Some(monitor)) = w.primary_monitor() {
@@ -649,8 +920,12 @@ fn show_pill(app: &AppHandle) {
             let y = size.height as f64 - 140.0 * scale;
             let _ = w.set_position(tauri::PhysicalPosition::new(x as i32, y as i32));
         }
+        // Never activate: pill is configured focusable=false
+        // (WS_EX_NOACTIVATE on Windows) so showing it cannot steal
+        // keyboard focus from the app the user is dictating into.
         let _ = w.show();
     }
+    gen
 }
 
 fn hide_pill(app: &AppHandle) {
@@ -677,7 +952,7 @@ fn toggle_dictation(app: &AppHandle) {
         }
         None => {
             if let Err(e) = start_recording(app) {
-                if e != "model-missing" && e != "busy" {
+                if e != "model-missing" {
                     emit_error(app, &e);
                 }
             }
@@ -690,7 +965,12 @@ fn toggle_dictation(app: &AppHandle) {
 /// nothing stops a recording younger than MIN_RECORDING_MS.
 fn handle_shortcut(app: &AppHandle, pressed: bool) {
     let state = app.state::<AppState>();
-    let mode = state.settings.lock().unwrap().mode.clone();
+    let mode = state
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .mode
+        .clone();
     let elapsed = state
         .recording
         .lock()
@@ -708,12 +988,15 @@ fn handle_shortcut(app: &AppHandle, pressed: bool) {
         &format!("shortcut pressed={pressed} mode={mode} elapsed={elapsed:?} since_last={since_last:?} -> {action:?}"),
     );
     if pressed && action != ShortcutAction::Ignore {
-        *state.last_shortcut_press.lock().unwrap() = Some(Instant::now());
+        *state
+            .last_shortcut_press
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     }
     match action {
         ShortcutAction::Start => {
             if let Err(e) = start_recording(app) {
-                if e != "model-missing" && e != "busy" {
+                if e != "model-missing" {
                     emit_error(app, &e);
                 }
             }
@@ -729,7 +1012,12 @@ fn handle_shortcut(app: &AppHandle, pressed: bool) {
                         std::thread::spawn(move || {
                             std::thread::sleep(Duration::from_millis(MIN_RECORDING_MS - ms));
                             let st = app2.state::<AppState>();
-                            if st.recording.lock().unwrap().is_some() {
+                            if st
+                                .recording
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .is_some()
+                            {
                                 stop_and_transcribe(&app2);
                             }
                         });
@@ -765,7 +1053,7 @@ fn test_dictation(app: AppHandle) {
         }
         Err(e) => {
             state.test_mode.store(false, Ordering::SeqCst);
-            if e != "model-missing" && e != "busy" {
+            if e != "model-missing" {
                 emit_error(&app, &e);
             }
         }
@@ -815,7 +1103,9 @@ fn register_shortcut(app: &AppHandle, shortcut: &str) -> Result<(), String> {
     let app2 = app.clone();
     app.global_shortcut()
         .on_shortcut(shortcut, move |_app, _sc, event| {
-            handle_shortcut(&app2, event.state == ShortcutState::Pressed);
+            let pressed = event.state == ShortcutState::Pressed;
+            let a = app2.clone();
+            let _ = guard(&app2, "shortcut", move || handle_shortcut(&a, pressed));
         })
         .map_err(|e| format!("shortcut registration failed: {e}"))
 }
@@ -823,6 +1113,21 @@ fn register_shortcut(app: &AppHandle, shortcut: &str) -> Result<(), String> {
 // -------------------------------------------------------------------- run ---
 
 pub fn run() {
+    // Last-resort panic log: even an uncaught panic leaves a trace in
+    // bolun.log instead of the app vanishing without explanation.
+    std::panic::set_hook(Box::new(|info| {
+        if let Some(dir) = LOG_DIR.get() {
+            let _ = std::fs::create_dir_all(dir);
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("bolun.log"))
+            {
+                let _ = writeln!(f, "PANIC: {info}");
+            }
+        }
+        eprintln!("PANIC: {info}");
+    }));
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app);
@@ -844,13 +1149,15 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let dir = data_dir(&handle);
+            let _ = LOG_DIR.set(dir.clone());
             let _ = std::fs::create_dir_all(models_dir(&handle));
             let state = handle.state::<AppState>();
             let settings: Settings = load_json(&dir.join("settings.json"));
             let settings = settings.sanitized();
-            *state.settings.lock().unwrap() = settings.clone();
-            *state.history.lock().unwrap() = load_json(&dir.join("history.json"));
-            *state.data_dir.lock().unwrap() = dir;
+            *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = settings.clone();
+            *state.history.lock().unwrap_or_else(|e| e.into_inner()) =
+                load_json(&dir.join("history.json"));
+            *state.data_dir.lock().unwrap_or_else(|e| e.into_inner()) = dir;
             // Shortcut: primary, then fallback — never silent.
             let mut active = String::new();
             match register_shortcut(&handle, &settings.shortcut) {
@@ -871,9 +1178,9 @@ pub fn run() {
             }
             let st = handle.state::<AppState>();
             st.shortcut_ok.store(!active.is_empty(), Ordering::SeqCst);
-            *st.active_shortcut.lock().unwrap() = active.clone();
+            *st.active_shortcut.lock().unwrap_or_else(|e| e.into_inner()) = active.clone();
             if active.is_empty() {
-                *st.last_error.lock().unwrap() = "shortcut-failed".into();
+                *st.last_error.lock().unwrap_or_else(|e| e.into_inner()) = "shortcut-failed".into();
                 log_line(&handle, "ERROR no shortcut could be registered");
             }
             log_line(

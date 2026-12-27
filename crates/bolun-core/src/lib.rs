@@ -6,6 +6,13 @@ use sha2::{Digest, Sha256};
 
 /// Whisper expects 16 kHz mono f32 samples.
 pub const WHISPER_SAMPLE_RATE: u32 = 16_000;
+/// Hard cap on one dictation. Beyond this the app auto-stops and
+/// transcribes what it has — an unbounded buffer is a memory/crash risk
+/// if a shortcut release is ever missed.
+pub const MAX_RECORDING_SECS: u64 = 300;
+/// Whisper's encoder window is 30 s; longer audio is transcribed in
+/// chunks of at most this many seconds (split at the quietest point).
+pub const CHUNK_SECS: usize = 25;
 
 // ---------------------------------------------------------------- audio ---
 
@@ -56,6 +63,40 @@ pub fn trim_silence(samples: &[f32], rate: u32, threshold: f32, pad_ms: u32) -> 
     let start = first.saturating_sub(pad);
     let end = (last + 1 + pad).min(samples.len());
     samples[start..end].to_vec()
+}
+
+/// Split 16 kHz audio into <=CHUNK_SECS pieces for Whisper's 30 s window.
+/// v0.1.3 fed long dictations in one call with a clamped encoder context,
+/// so speech past ~30 s was garbled/lost. Split points search ±2 s around
+/// the boundary for the quietest 100 ms so words are not cut mid-syllable.
+pub fn chunk_audio(samples: &[f32]) -> Vec<&[f32]> {
+    let max = CHUNK_SECS * WHISPER_SAMPLE_RATE as usize;
+    if samples.len() <= max {
+        return vec![samples];
+    }
+    let win = WHISPER_SAMPLE_RATE as usize / 10; // 100 ms
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    while samples.len() - start > max {
+        let target = start + max;
+        let lo = target.saturating_sub(2 * WHISPER_SAMPLE_RATE as usize);
+        let hi = (target + 2 * WHISPER_SAMPLE_RATE as usize).min(samples.len() - win);
+        let mut best = target;
+        let mut best_energy = f32::MAX;
+        let mut pos = lo;
+        while pos <= hi {
+            let energy: f32 = samples[pos..pos + win].iter().map(|s| s * s).sum();
+            if energy < best_energy {
+                best_energy = energy;
+                best = pos + win / 2;
+            }
+            pos += win / 2;
+        }
+        chunks.push(&samples[start..best]);
+        start = best;
+    }
+    chunks.push(&samples[start..]);
+    chunks
 }
 
 /// Encode mono f32 samples as a 16-bit PCM WAV (for debugging / export).
@@ -348,6 +389,12 @@ impl Settings {
         if !matches!(self.mode.as_str(), "hold" | "toggle") {
             self.mode = "hold".into();
         }
+        if !matches!(self.ui_language.as_str(), "bn" | "en") {
+            self.ui_language = "bn".into();
+        }
+        if !matches!(self.theme.as_str(), "dark" | "light") {
+            self.theme = "dark".into();
+        }
         self
     }
 }
@@ -481,20 +528,25 @@ impl WhisperEngine {
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
-        // Encoder audio_ctx: 1500 frames = 30 s. Size to actual audio
-        // (+1 s headroom, min 3 s) — short dictation skips most encoder work.
-        let secs = samples.len() as f32 / WHISPER_SAMPLE_RATE as f32;
-        let ctx_frames = (((secs + 1.0) / 30.0 * 1500.0).ceil() as i32).clamp(150, 1500);
-        params.set_audio_ctx(ctx_frames);
         let _ = bangla_finetune; // no_timestamps above is the fine-tune requirement
-        state
-            .full(params, samples)
-            .map_err(|e| format!("transcription failed: {e}"))?;
+                                 // Long dictations are decoded chunk by chunk (Whisper window is
+                                 // 30 s); each chunk sizes the encoder context to its own length.
         let mut out = String::new();
-        for seg in state.as_iter() {
-            if let Ok(text) = seg.to_str_lossy() {
-                out.push_str(&text);
-                out.push(' ');
+        for chunk in chunk_audio(samples) {
+            if chunk.len() < 4000 {
+                continue;
+            }
+            let secs = chunk.len() as f32 / WHISPER_SAMPLE_RATE as f32;
+            let ctx_frames = (((secs + 1.0) / 30.0 * 1500.0).ceil() as i32).clamp(150, 1500);
+            params.set_audio_ctx(ctx_frames);
+            state
+                .full(params.clone(), chunk)
+                .map_err(|e| format!("transcription failed: {e}"))?;
+            for seg in state.as_iter() {
+                if let Ok(text) = seg.to_str_lossy() {
+                    out.push_str(&text);
+                    out.push(' ');
+                }
             }
         }
         Ok(out)
@@ -674,6 +726,41 @@ mod tests {
         }
         .sanitized();
         assert_eq!(old.shortcut, "Ctrl+Alt+D");
+    }
+
+    #[test]
+    fn chunk_long_audio_at_quiet_point() {
+        // 60 s of loud tone with a silent gap at 24 s: chunks must cover
+        // everything, each <= ~27 s, split inside the gap.
+        let rate = WHISPER_SAMPLE_RATE as usize;
+        let mut s = vec![0.5f32; 60 * rate];
+        for v in &mut s[23 * rate..25 * rate] {
+            *v = 0.0;
+        }
+        let chunks = chunk_audio(&s);
+        assert!(chunks.len() >= 3, "chunks {}", chunks.len());
+        assert_eq!(chunks.iter().map(|c| c.len()).sum::<usize>(), s.len());
+        for c in &chunks {
+            assert!(c.len() <= 27 * rate, "chunk {}s", c.len() / rate);
+        }
+        // short audio stays one chunk; empty stays one empty chunk
+        assert_eq!(chunk_audio(&s[..5 * rate]).len(), 1);
+        assert_eq!(chunk_audio(&[]).len(), 1);
+    }
+
+    #[test]
+    fn stress_prepare_20_dictations() {
+        // Rapid back-to-back dictations: pipeline must be stateless-safe.
+        for round in 0..20 {
+            let mut raw = vec![0f32; 12_000];
+            for i in 0..48_000 {
+                raw.push((i as f32 * 180.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.4);
+            }
+            raw.extend(vec![0f32; 12_000]);
+            let out = prepare_audio(&raw, 48_000);
+            assert!(out.len() > 12_000, "round {round}");
+            assert_eq!(chunk_audio(&out).len(), 1);
+        }
     }
 
     #[test]

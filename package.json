@@ -2,7 +2,7 @@
   "dependencies": {
     "@tauri-apps/api": "^2"
   },
-  "description": "Bolun (\u09ac\u09b2\u09c1\u09a8) \u2014 Bangla offline dictation. Press a shortcut, speak Bangla, text appears at your cursor. By Md. Shohrab Hossain / INFINISOFT TECHNOLOGY",
+  "description": "Bolun (বলুন) — Bangla offline dictation. Press a shortcut, speak Bangla, text appears at your cursor. By Md. Shohrab Hossain / INFINISOFT TECHNOLOGY",
   "devDependencies": {
     "@tauri-apps/cli": "^2",
     "playwright-core": "^1.66.1",
@@ -20,5 +20,5 @@
     "smoke": "bash scripts/smoke.sh"
   },
   "type": "module",
-  "version": "0.1.3"
+  "version": "0.1.4"
 }
